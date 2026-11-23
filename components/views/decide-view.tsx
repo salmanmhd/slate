@@ -486,7 +486,7 @@ function MatrixResizer({
 
 /**
  * Typing anywhere on Decide opens this: one clean field, Enter adds to
- * Unorganised and keeps it open for the next one, Escape closes. Same parser
+ * Unorganised and closes, Escape closes without adding. Same parser
  * as Capture, so "call bank fri 3pm" still gets its deadline.
  */
 function QuickAddModal() {
@@ -514,13 +514,10 @@ function QuickAddForm({
   onAdd: (text: string) => void;
 }) {
   const [value, setValue] = React.useState(initial);
-  const [added, setAdded] = React.useState(0);
-
+  // One task per open: Enter adds it and you are straight back on the board.
   const submit = () => {
-    if (!value.trim()) return;
-    onAdd(value.trim());
-    setValue('');
-    setAdded((n) => n + 1);
+    if (value.trim()) onAdd(value.trim());
+    onClose();
   };
 
   // No box, no border: just your words in the middle of a faded page.
@@ -557,7 +554,7 @@ function QuickAddForm({
           className="w-full resize-none overflow-hidden border-0 bg-transparent text-center font-heading text-2xl leading-snug font-semibold text-foreground placeholder:text-muted-foreground/40 focus:outline-none sm:text-3xl"
         />
         <p className="mt-4 text-xs text-muted-foreground">
-          {added > 0 ? `${added} added to Unorganised · ` : ''}Enter to add · Esc to close
+          Enter to add · Esc to cancel
         </p>
       </div>
     </div>
