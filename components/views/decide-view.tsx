@@ -23,7 +23,7 @@ import { CSS } from "@dnd-kit/utilities"
 import { useMatrixStore } from "@/lib/store"
 import { Task, TaskStatus } from "@/types/matrix"
 import { formatFriendlyDate } from "@/lib/nlp-parser"
-import { QUADRANTS, INBOX_META } from "@/components/quadrants"
+import { QUADRANTS } from "@/components/quadrants"
 import { CategorySwitcher, CategoryMark } from "@/components/category-switcher"
 import { extractTags } from "@/lib/tags"
 import { HideTagsContext } from "@/components/inline-text"
@@ -41,8 +41,8 @@ import {
   Minimize2,
   Moon,
   FileText,
-  PanelLeft,
-  PanelLeftClose,
+  LayoutGrid,
+  Columns2,
 } from "lucide-react"
 
 type Quadrant = Exclude<TaskStatus, "inbox">
@@ -79,6 +79,7 @@ export function DecideView() {
   const [enlargedQuadrant, setEnlargedQuadrant] =
     React.useState<Quadrant | null>(null)
   const [activeTag, setActiveTag] = React.useState<string | null>(null)
+  const [layout, setLayout] = useDecideLayout()
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -87,38 +88,36 @@ export function DecideView() {
 
   // Categories narrow only the matrix — an unsorted task is never hidden by
   // one. A tag filter, which you chose on purpose, narrows both.
-  const { byStatus, inboxTasks, sortedCount, totalOpen, allTags } =
-    React.useMemo(() => {
-      const open = tasks.filter((t) => t.completionState !== "completed")
-      const inMatrix = open.filter((t) => t.status !== "inbox")
-      const byCategory =
-        activeCategory === "all"
-          ? inMatrix
-          : inMatrix.filter((t) => t.category === activeCategory)
-      const inbox = open.filter((t) => t.status === "inbox")
-      const tagSet = new Set<string>()
-      ;[...inbox, ...byCategory].forEach((t) =>
-        extractTags(t.content).forEach((tag) => tagSet.add(tag))
-      )
-      const scoped = activeTag
-        ? byCategory.filter((t) => extractTags(t.content).includes(activeTag))
-        : byCategory
+  const { byStatus, inboxTasks, totalOpen, allTags } = React.useMemo(() => {
+    const open = tasks.filter((t) => t.completionState !== "completed")
+    const inMatrix = open.filter((t) => t.status !== "inbox")
+    const byCategory =
+      activeCategory === "all"
+        ? inMatrix
+        : inMatrix.filter((t) => t.category === activeCategory)
+    const inbox = open.filter((t) => t.status === "inbox")
+    const tagSet = new Set<string>()
+    ;[...inbox, ...byCategory].forEach((t) =>
+      extractTags(t.content).forEach((tag) => tagSet.add(tag))
+    )
+    const scoped = activeTag
+      ? byCategory.filter((t) => extractTags(t.content).includes(activeTag))
+      : byCategory
 
-      return {
-        inboxTasks: activeTag
-          ? inbox.filter((t) => extractTags(t.content).includes(activeTag))
-          : inbox,
-        sortedCount: inMatrix.length,
-        totalOpen: open.length,
-        allTags: [...tagSet].sort(),
-        byStatus: {
-          do_first: scoped.filter((t) => t.status === "do_first"),
-          schedule: scoped.filter((t) => t.status === "schedule"),
-          delegate: scoped.filter((t) => t.status === "delegate"),
-          eliminate: scoped.filter((t) => t.status === "eliminate"),
-        },
-      }
-    }, [tasks, activeCategory, activeTag])
+    return {
+      inboxTasks: activeTag
+        ? inbox.filter((t) => extractTags(t.content).includes(activeTag))
+        : inbox,
+      totalOpen: open.length,
+      allTags: [...tagSet].sort(),
+      byStatus: {
+        do_first: scoped.filter((t) => t.status === "do_first"),
+        schedule: scoped.filter((t) => t.status === "schedule"),
+        delegate: scoped.filter((t) => t.status === "delegate"),
+        eliminate: scoped.filter((t) => t.status === "eliminate"),
+      },
+    }
+  }, [tasks, activeCategory, activeTag])
 
   const handleDragStart = (e: DragStartEvent) => {
     const t = tasks.find((item) => item.id === e.active.id)
@@ -165,6 +164,12 @@ export function DecideView() {
     }
   }
 
+  const quadrantProps = (status: Quadrant) => ({
+    status,
+    tasks: byStatus[status],
+    onToggleEnlarge: (q: Quadrant) => setEnlargedQuadrant(q),
+  })
+
   return (
     <HideTagsContext.Provider value={!!activeTag}>
       <DndContext
@@ -174,39 +179,9 @@ export function DecideView() {
         onDragEnd={handleDragEnd}
       >
         <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3 lg:h-[calc(100vh-6.25rem)]">
-          {/* Context on the left, sorting progress and view mode on the right */}
-          <div className="flex min-h-7 shrink-0 items-center justify-between gap-4 border-b border-border/60 px-1 pb-1.5">
+          {/* Filters on the left; the unsorted toggle and layout switch on the right */}
+          <div className="flex min-h-7 shrink-0 items-center justify-between gap-4 px-1">
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              {/* Full page / Hide unorganised toggle */}
-              <button
-                type="button"
-                onClick={() => setHideInbox((prev) => !prev)}
-                className={`focus-ring relative inline-flex items-center rounded-md p-1.5 transition-colors ${
-                  hideInbox
-                    ? "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                    : "bg-muted text-foreground"
-                }`}
-                title={
-                  hideInbox
-                    ? "Show unorganised tasks"
-                    : "Hide unorganised tasks"
-                }
-                aria-label={
-                  hideInbox
-                    ? "Show unorganised tasks"
-                    : "Hide unorganised tasks"
-                }
-                aria-pressed={!hideInbox}
-              >
-                {hideInbox ? (
-                  <PanelLeft className="size-4" />
-                ) : (
-                  <PanelLeftClose className="size-4" />
-                )}
-                {hideInbox && inboxTasks.length > 0 && (
-                  <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-foreground" />
-                )}
-              </button>
               <CategorySwitcher className="shrink-0" />
               {(allTags.length > 0 || activeTag) && (
                 <>
@@ -222,13 +197,14 @@ export function DecideView() {
                           key={tag}
                           onClick={() => setActiveTag(isActive ? null : tag)}
                           aria-pressed={isActive}
-                          className={`focus-ring shrink-0 rounded-lg px-2 py-0.5 text-xs whitespace-nowrap transition-colors ${
+                          className={`focus-ring shrink-0 rounded-md px-2 py-0.5 text-xs whitespace-nowrap transition-colors ${
                             isActive
-                              ? "bg-muted font-semibold text-foreground"
-                              : "text-muted-foreground/60 hover:text-foreground"
+                              ? "bg-foreground font-medium text-background"
+                              : "text-muted-foreground/70 hover:text-foreground"
                           }`}
                         >
                           #{tag}
+                          {isActive && <span aria-hidden> ×</span>}
                         </button>
                       )
                     })}
@@ -237,31 +213,57 @@ export function DecideView() {
               )}
             </div>
 
-            <div className="flex items-center gap-3">
-              {totalOpen > 0 &&
-                (inboxTasks.length === 0 ? (
+            <div className="flex shrink-0 items-center gap-2">
+              {inboxTasks.length > 0 || !hideInbox ? (
+                <button
+                  type="button"
+                  onClick={() => setHideInbox((prev) => !prev)}
+                  aria-pressed={!hideInbox}
+                  title={
+                    hideInbox ? "Show unsorted tasks" : "Hide unsorted tasks"
+                  }
+                  className={`focus-ring rounded-md px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
+                    hideInbox
+                      ? "text-muted-foreground hover:text-foreground"
+                      : "bg-muted text-foreground"
+                  }`}
+                >
+                  {inboxTasks.length} unsorted
+                </button>
+              ) : (
+                totalOpen > 0 && (
                   <button
                     onClick={() => setActiveView("focus")}
-                    className="focus-ring inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted/60"
+                    className="focus-ring inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
                   >
                     <Target className="size-3.5" />
                     Start focusing
                   </button>
-                ) : (
-                  <div className="flex items-center gap-2">
-                    <div className="h-1 w-24 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="h-full rounded-full bg-foreground/70 transition-all duration-500"
-                        style={{
-                          width: `${Math.round((sortedCount / totalOpen) * 100)}%`,
-                        }}
-                      />
-                    </div>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {sortedCount}/{totalOpen}
-                    </span>
-                  </div>
-                ))}
+                )
+              )}
+
+              {!enlargedQuadrant && (
+                <div
+                  className="flex items-center rounded-md bg-muted/60 p-0.5"
+                  role="group"
+                  aria-label="Layout"
+                >
+                  <LayoutButton
+                    active={layout === "matrix"}
+                    onClick={() => setLayout("matrix")}
+                    label="Matrix: four equal quadrants"
+                  >
+                    <LayoutGrid className="size-3.5" />
+                  </LayoutButton>
+                  <LayoutButton
+                    active={layout === "lead"}
+                    onClick={() => setLayout("lead")}
+                    label="Do First leads: the rest beside it"
+                  >
+                    <Columns2 className="size-3.5" />
+                  </LayoutButton>
+                </div>
+              )}
             </div>
           </div>
 
@@ -269,19 +271,16 @@ export function DecideView() {
             className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-0"
             style={{ "--inbox-w": `${inboxWidth}px` } as React.CSSProperties}
           >
-            {/* Inbox — a pile you drag from */}
+            {/* Unsorted — a plain column you drag from, quieter than the matrix */}
             {!hideInbox && (
               <>
-                <section className="card-depth animate-fade flex min-h-80 shrink-0 flex-col rounded-2xl border border-border/80 bg-card p-2.5 lg:min-h-0 lg:w-[var(--inbox-w)]">
-                  <div className="mb-2.5 flex shrink-0 items-center justify-between">
-                    <h3 className="text-sm font-semibold text-foreground">
-                      {INBOX_META.title}
-                    </h3>
-                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
+                <section className="animate-fade flex min-h-60 shrink-0 flex-col pt-3 lg:min-h-0 lg:w-[var(--inbox-w)]">
+                  <h3 className="mb-1.5 flex shrink-0 items-baseline gap-2 px-2.5 text-[13px] font-semibold text-muted-foreground">
+                    Unsorted
+                    <span className="font-normal text-muted-foreground/60 tabular-nums">
                       {inboxTasks.length}
                     </span>
-                  </div>
-
+                  </h3>
                   <InboxList tasks={inboxTasks} />
                 </section>
 
@@ -289,44 +288,39 @@ export function DecideView() {
               </>
             )}
 
-            {/* The matrix, with its axes stated once, or enlarged single quadrant */}
             <section className="flex min-h-120 min-w-0 flex-col lg:min-h-0 lg:flex-1">
               {enlargedQuadrant ? (
-                <div className="animate-fade flex min-h-0 flex-1 flex-col">
-                  {/* Switcher bar while a quadrant is enlarged */}
-                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
-                    <div className="flex items-center gap-1 rounded-xl border border-border/50 bg-muted/30 p-1">
-                      {QUADRANT_IDS.filter(
-                        (id): id is Quadrant => id !== "inbox"
-                      ).map((qId) => {
-                        const qMeta = QUADRANTS[qId]
-                        const isCurrent = enlargedQuadrant === qId
-                        const count = byStatus[qId].length
-                        return (
-                          <button
-                            key={qId}
-                            type="button"
-                            onClick={() => setEnlargedQuadrant(qId)}
-                            className={`focus-ring flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                              isCurrent
-                                ? "border border-border/60 bg-card font-semibold text-foreground shadow-xs"
-                                : "border border-transparent text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            <qMeta.Icon className={`size-3.5 ${qMeta.text}`} />
-                            <span>{qMeta.title}</span>
-                            <span className="text-[10px] text-muted-foreground tabular-nums">
-                              ({count})
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
+                <div className="animate-fade card-depth flex min-h-0 flex-1 flex-col rounded-2xl border border-border/70 bg-card px-6 pt-3 pb-2">
+                  {/* Quadrant tabs while one is enlarged */}
+                  <div className="mb-2 flex shrink-0 items-center gap-5">
+                    {QUADRANT_IDS.filter(
+                      (id): id is Quadrant => id !== "inbox"
+                    ).map((qId) => {
+                      const isCurrent = enlargedQuadrant === qId
+                      return (
+                        <button
+                          key={qId}
+                          type="button"
+                          onClick={() => setEnlargedQuadrant(qId)}
+                          aria-pressed={isCurrent}
+                          className={`focus-ring -mb-px border-b-2 py-1.5 text-[13px] transition-colors ${
+                            isCurrent
+                              ? "border-foreground font-semibold text-foreground"
+                              : "border-transparent text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {QUADRANTS[qId].title}{" "}
+                          <span className="font-normal text-muted-foreground/70 tabular-nums">
+                            {byStatus[qId].length}
+                          </span>
+                        </button>
+                      )
+                    })}
 
                     <button
                       type="button"
                       onClick={() => setEnlargedQuadrant(null)}
-                      className="focus-ring rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      className="focus-ring ml-auto rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                       title="Back to all four quadrants"
                       aria-label="Back to all four quadrants"
                     >
@@ -334,71 +328,64 @@ export function DecideView() {
                     </button>
                   </div>
 
-                  <div className="flex min-h-0 flex-1 flex-col">
+                  <QuadrantPanel
+                    status={enlargedQuadrant}
+                    tasks={byStatus[enlargedQuadrant]}
+                    variant="bare"
+                    isEnlarged
+                  />
+                </div>
+              ) : layout === "lead" ? (
+                /* Do First takes the room; the other three stack beside it */
+                <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+                  <QuadrantPanel
+                    {...quadrantProps("do_first")}
+                    variant="lead"
+                  />
+                  <div className="grid min-h-0 grid-rows-3 gap-3">
                     <QuadrantPanel
-                      status={enlargedQuadrant}
-                      tasks={byStatus[enlargedQuadrant]}
-                      isEnlarged={true}
-                      onToggleEnlarge={() => setEnlargedQuadrant(null)}
+                      {...quadrantProps("schedule")}
+                      variant="card"
+                    />
+                    <QuadrantPanel
+                      {...quadrantProps("delegate")}
+                      variant="card"
+                    />
+                    <QuadrantPanel
+                      {...quadrantProps("eliminate")}
+                      variant="card"
                     />
                   </div>
                 </div>
               ) : (
-                <div className="grid min-h-0 flex-1 grid-cols-[1.25rem_1fr] grid-rows-[1.25rem_1fr] gap-x-1.5 gap-y-1">
-                  <div aria-hidden />
-                  <div
-                    className="grid gap-3"
-                    style={{
-                      gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
-                    }}
-                  >
-                    <AxisLabel>Urgent</AxisLabel>
-                    <AxisLabel>Not urgent</AxisLabel>
-                  </div>
-
-                  <div
-                    className="grid min-h-0 gap-3"
-                    style={{
-                      gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
-                    }}
-                  >
-                    <AxisLabel vertical>Important</AxisLabel>
-                    <AxisLabel vertical>Not important</AxisLabel>
-                  </div>
-
-                  <div
-                    className="relative grid min-h-0 gap-3"
-                    style={{
-                      gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
-                      gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
-                    }}
-                  >
-                    <MatrixResizer split={split} onChange={setSplit} />
-                    <QuadrantPanel
-                      status="do_first"
-                      tasks={byStatus.do_first}
-                      isEnlarged={false}
-                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                    />
-                    <QuadrantPanel
-                      status="schedule"
-                      tasks={byStatus.schedule}
-                      isEnlarged={false}
-                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                    />
-                    <QuadrantPanel
-                      status="delegate"
-                      tasks={byStatus.delegate}
-                      isEnlarged={false}
-                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                    />
-                    <QuadrantPanel
-                      status="eliminate"
-                      tasks={byStatus.eliminate}
-                      isEnlarged={false}
-                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                    />
-                  </div>
+                /* One sheet, split by hairlines, resizable where they meet */
+                <div
+                  className="card-depth relative grid min-h-0 flex-1 rounded-2xl border border-border/70 bg-card"
+                  style={{
+                    gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
+                    gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
+                  }}
+                >
+                  <MatrixResizer split={split} onChange={setSplit} />
+                  <QuadrantPanel
+                    {...quadrantProps("do_first")}
+                    variant="sheet"
+                    className="border-r border-b border-border/50"
+                  />
+                  <QuadrantPanel
+                    {...quadrantProps("schedule")}
+                    variant="sheet"
+                    className="border-b border-border/50"
+                  />
+                  <QuadrantPanel
+                    {...quadrantProps("delegate")}
+                    variant="sheet"
+                    className="border-r border-border/50"
+                  />
+                  <QuadrantPanel
+                    {...quadrantProps("eliminate")}
+                    variant="sheet"
+                  />
                 </div>
               )}
             </section>
@@ -418,6 +405,64 @@ export function DecideView() {
       </DndContext>
     </HideTagsContext.Provider>
   )
+}
+
+function LayoutButton({
+  active,
+  onClick,
+  label,
+  children,
+}: {
+  active: boolean
+  onClick: () => void
+  label: string
+  children: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      aria-label={label}
+      title={label}
+      className={`focus-ring rounded p-1 transition-colors ${
+        active
+          ? "bg-card text-foreground shadow-xs"
+          : "text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      {children}
+    </button>
+  )
+}
+
+/* ──────── Layout choice ──────── */
+
+type DecideLayout = "matrix" | "lead"
+const LAYOUT_KEY = "slate:decide-layout"
+
+/** Matrix or Do-First-leads, kept in this browser only, like the inbox width. */
+function useDecideLayout(): [DecideLayout, (next: DecideLayout) => void] {
+  const [layout, setLayoutState] = React.useState<DecideLayout>(() => {
+    try {
+      return window.localStorage.getItem(LAYOUT_KEY) === "lead"
+        ? "lead"
+        : "matrix"
+    } catch {
+      return "matrix"
+    }
+  })
+
+  const setLayout = React.useCallback((next: DecideLayout) => {
+    setLayoutState(next)
+    try {
+      window.localStorage.setItem(LAYOUT_KEY, next)
+    } catch {
+      /* private mode — the choice just will not persist */
+    }
+  }, [])
+
+  return [layout, setLayout]
 }
 
 /* ──────── Resizable inbox ──────── */
@@ -683,24 +728,6 @@ function QuickAddForm({
   )
 }
 
-function AxisLabel({
-  children,
-  vertical,
-}: {
-  children: React.ReactNode
-  vertical?: boolean
-}) {
-  return (
-    <div
-      className={`flex items-center justify-center text-[10px] font-semibold tracking-[0.14em] text-muted-foreground uppercase ${
-        vertical ? "rotate-180 [writing-mode:vertical-rl]" : ""
-      }`}
-    >
-      {children}
-    </div>
-  )
-}
-
 /* ──────── Inbox list ──────── */
 
 function InboxList({ tasks }: { tasks: Task[] }) {
@@ -712,10 +739,8 @@ function InboxList({ tasks }: { tasks: Task[] }) {
   return (
     <div
       ref={setNodeRef}
-      className={`min-h-0 flex-1 overflow-y-auto rounded-xl border p-1 transition-colors ${
-        isOver
-          ? "border-foreground/30 bg-muted/40"
-          : "border-border/50 bg-background/40"
+      className={`min-h-0 flex-1 overflow-y-auto rounded-xl transition-colors ${
+        isOver ? "bg-muted/40" : ""
       }`}
     >
       <SortableContext
@@ -727,26 +752,39 @@ function InboxList({ tasks }: { tasks: Task[] }) {
         ))}
       </SortableContext>
 
-      {tasks.length === 0 && (
-        <div className="flex h-full min-h-20 items-center justify-center gap-2">
+      {tasks.length === 0 ? (
+        <div className="flex min-h-20 items-center gap-2 px-2.5">
           <Check className="size-3.5 text-muted-foreground/40" />
-          <p className="text-xs text-muted-foreground">No unorganised tasks</p>
+          <p className="text-xs text-muted-foreground">Nothing unsorted</p>
         </div>
+      ) : (
+        <p className="px-2.5 pt-2 text-[11px] text-muted-foreground/60">
+          Drag into a quadrant to sort.
+        </p>
       )}
     </div>
   )
 }
 
+/**
+ * One quadrant. `sheet` is a cell of the single matrix sheet, `card` a
+ * standalone box, `lead` the large Do First box, `bare` the enlarged view
+ * whose frame is drawn by its parent.
+ */
 function QuadrantPanel({
   status,
   tasks,
+  variant,
   isEnlarged = false,
   onToggleEnlarge,
+  className = "",
 }: {
   status: Quadrant
   tasks: Task[]
+  variant: "sheet" | "card" | "lead" | "bare"
   isEnlarged?: boolean
   onToggleEnlarge?: (status: Quadrant) => void
+  className?: string
 }) {
   const meta = QUADRANTS[status]
   const { setNodeRef, isOver } = useDroppable({
@@ -754,64 +792,59 @@ function QuadrantPanel({
     data: { type: "quadrant", status },
   })
 
-  // Weight, not words, tells you where your attention belongs.
-  const resting =
-    meta.weight === "primary"
-      ? "border-q-do-first/35 bg-card ring-1 ring-q-do-first/15"
-      : meta.weight === "muted"
-        ? "border-border/50 bg-card/40 opacity-75 hover:opacity-100"
-        : "border-border/80 bg-card"
+  const muted = meta.weight === "muted"
+  const primary = meta.weight === "primary"
+
+  const frame = {
+    sheet: "px-4 pt-3.5 pb-2",
+    bare: "",
+    card: `card-depth rounded-2xl border px-4 pt-3.5 pb-2 ${
+      muted ? "border-border/50 bg-transparent" : "border-border/70 bg-card"
+    }`,
+    lead: "card-depth rounded-2xl border border-q-do-first/25 bg-card px-6 pt-5 pb-3",
+  }[variant]
 
   return (
     <div
       ref={setNodeRef}
-      className={`card-depth group/quadrant flex min-h-0 flex-1 flex-col rounded-2xl border p-2.5 transition-all duration-200 ${
-        isOver
-          ? "scale-[1.015] border-foreground/40 bg-muted/30 opacity-100 ring-0"
-          : `scale-100 ${resting}`
-      } ${isEnlarged ? "h-full" : ""}`}
+      className={`group/quadrant flex min-h-0 flex-1 flex-col transition-colors duration-200 ${frame} ${
+        isOver ? "bg-muted/40" : ""
+      } ${className}`}
     >
-      <div className="mb-1.5 flex shrink-0 items-center gap-1.5 border-b border-border/50 pb-1.5">
-        <meta.Icon className={`size-3.5 ${meta.text}`} />
-        <h3
-          className={`text-sm tracking-tight ${
-            meta.weight === "primary"
-              ? "font-bold text-foreground"
-              : "font-semibold text-foreground/80"
-          }`}
-          title={meta.hint}
-        >
-          {meta.title}
-        </h3>
-        <span className="text-xs font-medium text-muted-foreground tabular-nums">
-          {tasks.length}
-        </span>
-
-        {onToggleEnlarge && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              onToggleEnlarge(status)
-            }}
-            className={`focus-ring ml-auto rounded-md p-1 text-muted-foreground/50 opacity-0 transition-opacity group-hover/quadrant:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100`}
-            title={
-              isEnlarged ? "Restore 2x2 grid view" : `Enlarge ${meta.title}`
-            }
-            aria-label={
-              isEnlarged ? "Restore 2x2 grid view" : `Enlarge ${meta.title}`
-            }
+      {variant !== "bare" && (
+        <div className="mb-1 flex shrink-0 items-baseline gap-2 px-2.5">
+          <h3
+            className={`font-semibold tracking-tight ${
+              variant === "lead" ? "text-xl" : "text-[13px]"
+            } ${primary ? "text-q-do-first" : muted ? "text-muted-foreground" : "text-foreground"}`}
+            title={meta.hint}
           >
-            {isEnlarged ? (
-              <Minimize2 className="size-3.5" />
-            ) : (
-              <Maximize2 className="size-3.5" />
-            )}
-          </button>
-        )}
-      </div>
+            {meta.title}
+          </h3>
+          <span className="text-xs text-muted-foreground/70 tabular-nums">
+            {tasks.length}
+          </span>
 
-      <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+          {onToggleEnlarge && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                onToggleEnlarge(status)
+              }}
+              className="focus-ring ml-auto self-center rounded-md p-1 text-muted-foreground/50 opacity-0 transition-opacity group-hover/quadrant:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100"
+              title={`Enlarge ${meta.title}`}
+              aria-label={`Enlarge ${meta.title}`}
+            >
+              <Maximize2 className="size-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
+      <div
+        className={`min-h-0 flex-1 overflow-y-auto pr-0.5 ${muted ? "opacity-70" : ""}`}
+      >
         <SortableContext
           items={tasks.map((t) => t.id)}
           strategy={verticalListSortingStrategy}
@@ -822,6 +855,7 @@ function QuadrantPanel({
               task={task}
               accentDot={meta.dot}
               showSteps={isEnlarged}
+              roomy={variant === "lead"}
             />
           ))}
         </SortableContext>
@@ -844,10 +878,12 @@ function TaskCard({
   task,
   accentDot,
   showSteps = false,
+  roomy = false,
 }: {
   task: Task
   accentDot?: string
   showSteps?: boolean
+  roomy?: boolean
 }) {
   const {
     openTaskDetailModal,
@@ -927,7 +963,7 @@ function TaskCard({
 
         <p
           className={`min-w-0 flex-1 leading-relaxed break-words whitespace-pre-wrap select-none ${
-            showSteps ? "text-[15px]" : "text-sm"
+            showSteps || roomy ? "text-[15px]" : "text-sm"
           } ${isCompleted ? "text-muted-foreground line-through" : "text-foreground/90"}`}
           title={task.content}
         >
