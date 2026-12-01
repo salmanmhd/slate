@@ -132,7 +132,7 @@
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   }
   body {
-    @apply bg-background text-foreground font-sans antialiased;
+    @apply bg-background font-sans text-foreground antialiased;
   }
 
   /* Thin lightweight modern scrollbar across WebKit browsers */
@@ -161,11 +161,15 @@
 
 /* Subtle glow / depth utility classes */
 .card-depth {
-  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  box-shadow:
+    0 1px 3px 0 rgb(0 0 0 / 0.1),
+    0 1px 2px -1px rgb(0 0 0 / 0.1);
 }
 
 .dark .card-depth {
-  box-shadow: 0 4px 12px 0 rgb(0 0 0 / 0.35), 0 0 0 1px oklch(0.3 0.015 260 / 0.4);
+  box-shadow:
+    0 4px 12px 0 rgb(0 0 0 / 0.35),
+    0 0 0 1px oklch(0.3 0.015 260 / 0.4);
 }
 
 /* Contribution scale, GitHub's own values in both themes. Kept as literal hex
@@ -217,7 +221,8 @@
   /* Heavy blur reads as thickness; the saturation and brightness lift keep
      what is behind alive through it instead of flattening to grey. */
   backdrop-filter: blur(44px) saturate(140%) brightness(var(--glass-lift));
-  -webkit-backdrop-filter: blur(44px) saturate(140%) brightness(var(--glass-lift));
+  -webkit-backdrop-filter: blur(44px) saturate(140%)
+    brightness(var(--glass-lift));
 
   border: 1px solid var(--glass-border);
   box-shadow:
@@ -239,7 +244,9 @@
 }
 
 /* Without backdrop-filter the pane would be see-through and unreadable. */
-@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+@supports not (
+  (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))
+) {
   .glass {
     background: var(--popover);
   }
@@ -339,4 +346,11 @@ body.focus-resting header:focus-within {
   .animate-fade {
     animation: none;
   }
+}
+/* Scrolls, but shows no scrollbar */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
