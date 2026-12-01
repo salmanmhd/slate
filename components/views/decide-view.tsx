@@ -26,6 +26,7 @@ import { formatFriendlyDate } from "@/lib/nlp-parser"
 import { QUADRANTS, INBOX_META } from "@/components/quadrants"
 import { CategorySwitcher, CategoryMark } from "@/components/category-switcher"
 import { extractTags } from "@/lib/tags"
+import { HideTagsContext } from "@/components/inline-text"
 import { CopyTaskButton } from "@/components/copy-task-button"
 import { InlineText } from "@/components/inline-text"
 import { useNow, isOverdue } from "@/hooks/use-now"
@@ -84,8 +85,8 @@ export function DecideView() {
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
   )
 
-  // The inbox is always everything — an unsorted task must never be hidden by
-  // a filter. The matrix is what narrows to the chosen context.
+  // Categories narrow only the matrix — an unsorted task is never hidden by
+  // one. A tag filter, which you chose on purpose, narrows both.
   const { byStatus, inboxTasks, sortedCount, totalOpen, allTags } =
     React.useMemo(() => {
       const open = tasks.filter((t) => t.completionState !== "completed")
@@ -94,8 +95,9 @@ export function DecideView() {
         activeCategory === "all"
           ? inMatrix
           : inMatrix.filter((t) => t.category === activeCategory)
+      const inbox = open.filter((t) => t.status === "inbox")
       const tagSet = new Set<string>()
-      byCategory.forEach((t) =>
+      ;[...inbox, ...byCategory].forEach((t) =>
         extractTags(t.content).forEach((tag) => tagSet.add(tag))
       )
       const scoped = activeTag
@@ -103,7 +105,9 @@ export function DecideView() {
         : byCategory
 
       return {
-        inboxTasks: open.filter((t) => t.status === "inbox"),
+        inboxTasks: activeTag
+          ? inbox.filter((t) => extractTags(t.content).includes(activeTag))
+          : inbox,
         sortedCount: inMatrix.length,
         totalOpen: open.length,
         allTags: [...tagSet].sort(),
@@ -162,251 +166,257 @@ export function DecideView() {
   }
 
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={closestCorners}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
-    >
-      <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3 lg:h-[calc(100vh-6.25rem)]">
-        {/* Context on the left, sorting progress and view mode on the right */}
-        <div className="flex min-h-7 shrink-0 items-center justify-between gap-4 border-b border-border/60 px-1 pb-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-3">
-            {/* Full page / Hide unorganised toggle */}
-            <button
-              type="button"
-              onClick={() => setHideInbox((prev) => !prev)}
-              className={`focus-ring relative inline-flex items-center rounded-md p-1.5 transition-colors ${
-                hideInbox
-                  ? "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                  : "bg-muted text-foreground"
-              }`}
-              title={
-                hideInbox ? "Show unorganised tasks" : "Hide unorganised tasks"
-              }
-              aria-label={
-                hideInbox ? "Show unorganised tasks" : "Hide unorganised tasks"
-              }
-              aria-pressed={!hideInbox}
-            >
-              {hideInbox ? (
-                <PanelLeft className="size-4" />
-              ) : (
-                <PanelLeftClose className="size-4" />
-              )}
-              {hideInbox && inboxTasks.length > 0 && (
-                <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-foreground" />
-              )}
-            </button>
-            <CategorySwitcher className="shrink-0" />
-            {(allTags.length > 0 || activeTag) && (
-              <>
-                <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
-                <div className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
-                  {(activeTag && !allTags.includes(activeTag)
-                    ? [activeTag, ...allTags]
-                    : allTags
-                  ).map((tag) => {
-                    const isActive = activeTag === tag
-                    return (
-                      <button
-                        key={tag}
-                        onClick={() => setActiveTag(isActive ? null : tag)}
-                        aria-pressed={isActive}
-                        className={`focus-ring shrink-0 rounded-lg px-2 py-0.5 text-xs whitespace-nowrap transition-colors ${
-                          isActive
-                            ? "bg-muted font-semibold text-foreground"
-                            : "text-muted-foreground/60 hover:text-foreground"
-                        }`}
-                      >
-                        #{tag}
-                      </button>
-                    )
-                  })}
-                </div>
-              </>
-            )}
-          </div>
-
-          <div className="flex items-center gap-3">
-            {totalOpen > 0 &&
-              (inboxTasks.length === 0 ? (
-                <button
-                  onClick={() => setActiveView("focus")}
-                  className="focus-ring inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted/60"
-                >
-                  <Target className="size-3.5" />
-                  Start focusing
-                </button>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <div className="h-1 w-24 overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full rounded-full bg-foreground/70 transition-all duration-500"
-                      style={{
-                        width: `${Math.round((sortedCount / totalOpen) * 100)}%`,
-                      }}
-                    />
-                  </div>
-                  <span className="text-xs text-muted-foreground tabular-nums">
-                    {sortedCount}/{totalOpen}
-                  </span>
-                </div>
-              ))}
-          </div>
-        </div>
-
-        <div
-          className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-0"
-          style={{ "--inbox-w": `${inboxWidth}px` } as React.CSSProperties}
-        >
-          {/* Inbox — a pile you drag from */}
-          {!hideInbox && (
-            <>
-              <section className="card-depth animate-fade flex min-h-80 shrink-0 flex-col rounded-2xl border border-border/80 bg-card p-2.5 lg:min-h-0 lg:w-[var(--inbox-w)]">
-                <div className="mb-2.5 flex shrink-0 items-center justify-between">
-                  <h3 className="text-sm font-semibold text-foreground">
-                    {INBOX_META.title}
-                  </h3>
-                  <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
-                    {inboxTasks.length}
-                  </span>
-                </div>
-
-                <InboxList tasks={inboxTasks} />
-              </section>
-
-              <InboxResizer width={inboxWidth} onChange={setInboxWidth} />
-            </>
-          )}
-
-          {/* The matrix, with its axes stated once, or enlarged single quadrant */}
-          <section className="flex min-h-120 min-w-0 flex-col lg:min-h-0 lg:flex-1">
-            {enlargedQuadrant ? (
-              <div className="animate-fade flex min-h-0 flex-1 flex-col">
-                {/* Switcher bar while a quadrant is enlarged */}
-                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
-                  <div className="flex items-center gap-1 rounded-xl border border-border/50 bg-muted/30 p-1">
-                    {QUADRANT_IDS.filter(
-                      (id): id is Quadrant => id !== "inbox"
-                    ).map((qId) => {
-                      const qMeta = QUADRANTS[qId]
-                      const isCurrent = enlargedQuadrant === qId
-                      const count = byStatus[qId].length
+    <HideTagsContext.Provider value={!!activeTag}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCorners}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+      >
+        <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-3 lg:h-[calc(100vh-6.25rem)]">
+          {/* Context on the left, sorting progress and view mode on the right */}
+          <div className="flex min-h-7 shrink-0 items-center justify-between gap-4 border-b border-border/60 px-1 pb-1.5">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              {/* Full page / Hide unorganised toggle */}
+              <button
+                type="button"
+                onClick={() => setHideInbox((prev) => !prev)}
+                className={`focus-ring relative inline-flex items-center rounded-md p-1.5 transition-colors ${
+                  hideInbox
+                    ? "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    : "bg-muted text-foreground"
+                }`}
+                title={
+                  hideInbox
+                    ? "Show unorganised tasks"
+                    : "Hide unorganised tasks"
+                }
+                aria-label={
+                  hideInbox
+                    ? "Show unorganised tasks"
+                    : "Hide unorganised tasks"
+                }
+                aria-pressed={!hideInbox}
+              >
+                {hideInbox ? (
+                  <PanelLeft className="size-4" />
+                ) : (
+                  <PanelLeftClose className="size-4" />
+                )}
+                {hideInbox && inboxTasks.length > 0 && (
+                  <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-foreground" />
+                )}
+              </button>
+              <CategorySwitcher className="shrink-0" />
+              {(allTags.length > 0 || activeTag) && (
+                <>
+                  <span className="h-4 w-px shrink-0 bg-border" aria-hidden />
+                  <div className="no-scrollbar flex min-w-0 items-center gap-1 overflow-x-auto">
+                    {(activeTag && !allTags.includes(activeTag)
+                      ? [activeTag, ...allTags]
+                      : allTags
+                    ).map((tag) => {
+                      const isActive = activeTag === tag
                       return (
                         <button
-                          key={qId}
-                          type="button"
-                          onClick={() => setEnlargedQuadrant(qId)}
-                          className={`focus-ring flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                            isCurrent
-                              ? "border border-border/60 bg-card font-semibold text-foreground shadow-xs"
-                              : "border border-transparent text-muted-foreground hover:text-foreground"
+                          key={tag}
+                          onClick={() => setActiveTag(isActive ? null : tag)}
+                          aria-pressed={isActive}
+                          className={`focus-ring shrink-0 rounded-lg px-2 py-0.5 text-xs whitespace-nowrap transition-colors ${
+                            isActive
+                              ? "bg-muted font-semibold text-foreground"
+                              : "text-muted-foreground/60 hover:text-foreground"
                           }`}
                         >
-                          <qMeta.Icon className={`size-3.5 ${qMeta.text}`} />
-                          <span>{qMeta.title}</span>
-                          <span className="text-[10px] text-muted-foreground tabular-nums">
-                            ({count})
-                          </span>
+                          #{tag}
                         </button>
                       )
                     })}
                   </div>
+                </>
+              )}
+            </div>
 
+            <div className="flex items-center gap-3">
+              {totalOpen > 0 &&
+                (inboxTasks.length === 0 ? (
                   <button
-                    type="button"
-                    onClick={() => setEnlargedQuadrant(null)}
-                    className="focus-ring rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    title="Back to all four quadrants"
-                    aria-label="Back to all four quadrants"
+                    onClick={() => setActiveView("focus")}
+                    className="focus-ring inline-flex items-center gap-1.5 rounded-lg px-2 py-0.5 text-xs font-semibold text-foreground transition-colors hover:bg-muted/60"
                   >
-                    <Minimize2 className="size-3.5" />
+                    <Target className="size-3.5" />
+                    Start focusing
                   </button>
-                </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <div className="h-1 w-24 overflow-hidden rounded-full bg-muted">
+                      <div
+                        className="h-full rounded-full bg-foreground/70 transition-all duration-500"
+                        style={{
+                          width: `${Math.round((sortedCount / totalOpen) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {sortedCount}/{totalOpen}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          </div>
 
-                <div className="flex min-h-0 flex-1 flex-col">
-                  <QuadrantPanel
-                    status={enlargedQuadrant}
-                    tasks={byStatus[enlargedQuadrant]}
-                    isEnlarged={true}
-                    onToggleEnlarge={() => setEnlargedQuadrant(null)}
-                  />
-                </div>
-              </div>
-            ) : (
-              <div className="grid min-h-0 flex-1 grid-cols-[1.25rem_1fr] grid-rows-[1.25rem_1fr] gap-x-1.5 gap-y-1">
-                <div aria-hidden />
-                <div
-                  className="grid gap-3"
-                  style={{
-                    gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
-                  }}
-                >
-                  <AxisLabel>Urgent</AxisLabel>
-                  <AxisLabel>Not urgent</AxisLabel>
-                </div>
+          <div
+            className="flex min-h-0 flex-1 flex-col gap-4 lg:flex-row lg:gap-0"
+            style={{ "--inbox-w": `${inboxWidth}px` } as React.CSSProperties}
+          >
+            {/* Inbox — a pile you drag from */}
+            {!hideInbox && (
+              <>
+                <section className="card-depth animate-fade flex min-h-80 shrink-0 flex-col rounded-2xl border border-border/80 bg-card p-2.5 lg:min-h-0 lg:w-[var(--inbox-w)]">
+                  <div className="mb-2.5 flex shrink-0 items-center justify-between">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      {INBOX_META.title}
+                    </h3>
+                    <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
+                      {inboxTasks.length}
+                    </span>
+                  </div>
 
-                <div
-                  className="grid min-h-0 gap-3"
-                  style={{
-                    gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
-                  }}
-                >
-                  <AxisLabel vertical>Important</AxisLabel>
-                  <AxisLabel vertical>Not important</AxisLabel>
-                </div>
+                  <InboxList tasks={inboxTasks} />
+                </section>
 
-                <div
-                  className="relative grid min-h-0 gap-3"
-                  style={{
-                    gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
-                    gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
-                  }}
-                >
-                  <MatrixResizer split={split} onChange={setSplit} />
-                  <QuadrantPanel
-                    status="do_first"
-                    tasks={byStatus.do_first}
-                    isEnlarged={false}
-                    onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                  />
-                  <QuadrantPanel
-                    status="schedule"
-                    tasks={byStatus.schedule}
-                    isEnlarged={false}
-                    onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                  />
-                  <QuadrantPanel
-                    status="delegate"
-                    tasks={byStatus.delegate}
-                    isEnlarged={false}
-                    onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                  />
-                  <QuadrantPanel
-                    status="eliminate"
-                    tasks={byStatus.eliminate}
-                    isEnlarged={false}
-                    onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
-                  />
-                </div>
-              </div>
+                <InboxResizer width={inboxWidth} onChange={setInboxWidth} />
+              </>
             )}
-          </section>
+
+            {/* The matrix, with its axes stated once, or enlarged single quadrant */}
+            <section className="flex min-h-120 min-w-0 flex-col lg:min-h-0 lg:flex-1">
+              {enlargedQuadrant ? (
+                <div className="animate-fade flex min-h-0 flex-1 flex-col">
+                  {/* Switcher bar while a quadrant is enlarged */}
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border/40 pb-2">
+                    <div className="flex items-center gap-1 rounded-xl border border-border/50 bg-muted/30 p-1">
+                      {QUADRANT_IDS.filter(
+                        (id): id is Quadrant => id !== "inbox"
+                      ).map((qId) => {
+                        const qMeta = QUADRANTS[qId]
+                        const isCurrent = enlargedQuadrant === qId
+                        const count = byStatus[qId].length
+                        return (
+                          <button
+                            key={qId}
+                            type="button"
+                            onClick={() => setEnlargedQuadrant(qId)}
+                            className={`focus-ring flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              isCurrent
+                                ? "border border-border/60 bg-card font-semibold text-foreground shadow-xs"
+                                : "border border-transparent text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            <qMeta.Icon className={`size-3.5 ${qMeta.text}`} />
+                            <span>{qMeta.title}</span>
+                            <span className="text-[10px] text-muted-foreground tabular-nums">
+                              ({count})
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setEnlargedQuadrant(null)}
+                      className="focus-ring rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      title="Back to all four quadrants"
+                      aria-label="Back to all four quadrants"
+                    >
+                      <Minimize2 className="size-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <QuadrantPanel
+                      status={enlargedQuadrant}
+                      tasks={byStatus[enlargedQuadrant]}
+                      isEnlarged={true}
+                      onToggleEnlarge={() => setEnlargedQuadrant(null)}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="grid min-h-0 flex-1 grid-cols-[1.25rem_1fr] grid-rows-[1.25rem_1fr] gap-x-1.5 gap-y-1">
+                  <div aria-hidden />
+                  <div
+                    className="grid gap-3"
+                    style={{
+                      gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
+                    }}
+                  >
+                    <AxisLabel>Urgent</AxisLabel>
+                    <AxisLabel>Not urgent</AxisLabel>
+                  </div>
+
+                  <div
+                    className="grid min-h-0 gap-3"
+                    style={{
+                      gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
+                    }}
+                  >
+                    <AxisLabel vertical>Important</AxisLabel>
+                    <AxisLabel vertical>Not important</AxisLabel>
+                  </div>
+
+                  <div
+                    className="relative grid min-h-0 gap-3"
+                    style={{
+                      gridTemplateColumns: `minmax(0, ${split.x}fr) minmax(0, ${100 - split.x}fr)`,
+                      gridTemplateRows: `minmax(0, ${split.y}fr) minmax(0, ${100 - split.y}fr)`,
+                    }}
+                  >
+                    <MatrixResizer split={split} onChange={setSplit} />
+                    <QuadrantPanel
+                      status="do_first"
+                      tasks={byStatus.do_first}
+                      isEnlarged={false}
+                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
+                    />
+                    <QuadrantPanel
+                      status="schedule"
+                      tasks={byStatus.schedule}
+                      isEnlarged={false}
+                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
+                    />
+                    <QuadrantPanel
+                      status="delegate"
+                      tasks={byStatus.delegate}
+                      isEnlarged={false}
+                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
+                    />
+                    <QuadrantPanel
+                      status="eliminate"
+                      tasks={byStatus.eliminate}
+                      isEnlarged={false}
+                      onToggleEnlarge={(q) => setEnlargedQuadrant(q)}
+                    />
+                  </div>
+                </div>
+              )}
+            </section>
+          </div>
         </div>
-      </div>
 
-      <QuickAddModal />
+        <QuickAddModal />
 
-      <DragOverlay
-        dropAnimation={{
-          duration: 180,
-          easing: "cubic-bezier(0.18, 0.67, 0.6, 1.22)",
-        }}
-      >
-        {activeTask && <DragPreview task={activeTask} />}
-      </DragOverlay>
-    </DndContext>
+        <DragOverlay
+          dropAnimation={{
+            duration: 180,
+            easing: "cubic-bezier(0.18, 0.67, 0.6, 1.22)",
+          }}
+        >
+          {activeTask && <DragPreview task={activeTask} />}
+        </DragOverlay>
+      </DndContext>
+    </HideTagsContext.Provider>
   )
 }
 
