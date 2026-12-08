@@ -6,8 +6,8 @@ const serif = Newsreader({ subsets: ["latin"], style: "italic", weight: "400" })
 
 /**
  * What a signed-out visitor sees at /. Its colours are fixed rather than read
- * from the theme tokens: the page sells all three themes, so it must not take
- * on whichever one this browser last picked.
+ * from the theme tokens, so it looks the same whatever theme this browser
+ * last picked.
  */
 export function LandingPage() {
   return (
@@ -165,17 +165,6 @@ export function LandingPage() {
         </div>
       </section>
 
-      <section className="mx-auto max-w-[1120px] px-6 py-36 sm:px-8">
-        <Heading>
-          Easy on the eyes, <Accent>day or night.</Accent>
-        </Heading>
-        <div className="mt-14 grid gap-5 md:grid-cols-3">
-          <Swatch className="border border-[#e7e3dc] bg-white text-[#121110]">Light</Swatch>
-          <Swatch className="bg-[#1b1a18] text-[#f1ede6]">Warm dark</Swatch>
-          <Swatch className="bg-black text-[#f5f5f5]">True black</Swatch>
-        </div>
-      </section>
-
       <section className="border-t border-[#e7e3dc] px-6 pt-36 pb-32 text-center sm:px-8">
         <h2 className="mx-auto max-w-[860px] text-[clamp(40px,6vw,84px)] leading-none font-extrabold tracking-[-0.045em]">
           Empty your head tonight. <Accent>Wake up with a plan.</Accent>
@@ -275,14 +264,6 @@ function Tile({ label, children }: { label: string; children: React.ReactNode })
     <div className="rounded-2xl bg-[#fbfaf7] p-7">
       <p className="text-sm text-[#8b867e]">{label}</p>
       {children}
-    </div>
-  )
-}
-
-function Swatch({ className, children }: { className: string; children: React.ReactNode }) {
-  return (
-    <div className={`flex h-[220px] items-end rounded-2xl p-6 ${className}`}>
-      <p className="text-lg font-semibold">{children}</p>
     </div>
   )
 }

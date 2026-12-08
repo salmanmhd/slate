@@ -112,7 +112,7 @@ export function Header() {
   return (
     <header
       className={`sticky top-0 z-30 border-b border-border/70 bg-background transition-opacity duration-300 ${
-        isFocusMode ? 'opacity-55 hover:opacity-100 focus-within:opacity-100' : 'opacity-100'
+        isFocusMode ? 'opacity-55 hover:opacity-100' : 'opacity-100'
       }`}
     >
       <div className="mx-auto flex h-13 max-w-[1600px] items-stretch justify-between gap-4 px-4 sm:px-6 lg:px-8">

@@ -317,12 +317,15 @@
 
 /* Focus mode at rest: the header recedes with the rest of the page, and
    returns the moment you reach for it. */
+/* Resting on Focus hides the menu bar entirely. A clicked tab keeps mouse
+   focus, so only keyboard focus (focus-visible) brings it back, never the
+   click that took you to Focus. */
 body.focus-resting header {
-  opacity: 0.06;
+  opacity: 0;
 }
 
 body.focus-resting header:hover,
-body.focus-resting header:focus-within {
+body.focus-resting header:has(:focus-visible) {
   opacity: 1;
 }
 
