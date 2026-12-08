@@ -5,7 +5,7 @@ import { useAuth } from '@clerk/nextjs';
 import { useMatrixStore } from '@/lib/store';
 import { Header } from '@/components/header';
 import { CaptureView } from '@/components/views/capture-view';
-import { DecideView } from '@/components/views/decide-view';
+import { DecideView, QuickAddModal } from '@/components/views/decide-view';
 import { FocusView } from '@/components/views/focus-view';
 import { PomodoroView } from '@/components/views/pomodoro-view';
 import { AnalyzerView } from '@/components/analyzer/analyzer-view';
@@ -57,6 +57,7 @@ export function SlateApp() {
       <StuckNextStep />
       <TaskDetailModal />
       <ConfirmDeleteDialog />
+      <QuickAddModal />
     </div>
   );
 }

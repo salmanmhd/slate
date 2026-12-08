@@ -5,6 +5,7 @@ import { Geist, Geist_Mono, Instrument_Sans } from "next/font/google"
 import "./globals.css"
 import { ThemeProvider } from "@/components/theme-provider"
 import { cn } from "@/lib/utils"
+import { DARK_STYLE_BOOT } from "@/lib/dark-style"
 
 const instrumentSansHeading = Instrument_Sans({
   subsets: ["latin"],
@@ -28,7 +29,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#fbfbfc" },
-    { media: "(prefers-color-scheme: dark)", color: "#101114" },
+    { media: "(prefers-color-scheme: dark)", color: "#1b1a18" },
   ],
 }
 
@@ -48,6 +49,9 @@ export default function RootLayout({
         instrumentSansHeading.variable
       )}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: DARK_STYLE_BOOT }} />
+      </head>
       <body className="min-h-screen bg-background text-foreground selection:bg-foreground selection:text-background">
         {/* Clerk's screens read from the same shadcn tokens as the rest of
             the app, so sign-in does not look bolted on. */}

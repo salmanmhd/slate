@@ -6,7 +6,8 @@ import { useMatrixStore } from '@/lib/store';
 import { AppView } from '@/types/matrix';
 import { useTheme } from 'next-themes';
 import { LogoMark } from '@/components/logo';
-import { PenLine, LayoutGrid, Target, Timer, LineChart, Moon, Sun } from 'lucide-react';
+import { PenLine, LayoutGrid, Target, Timer, LineChart, Moon, Sun, Check } from 'lucide-react';
+import { applyDarkStyle, readDarkStyle, type DarkStyle } from '@/lib/dark-style';
 
 const VIEWS: { id: AppView; icon: React.ReactNode; label: string; key: string }[] = [
   { id: 'capture', icon: <PenLine className="size-3.5" />, label: 'Capture', key: '1' },
@@ -29,7 +30,9 @@ export function Header() {
     accountabilityModalTask,
   } = useMatrixStore();
 
-  const { resolvedTheme, setTheme } = useTheme();
+  // Focus holds a key until a second one follows quickly, so a stray touch
+  // on the keyboard never opens anything.
+  const focusKeyRef = React.useRef<{ key: string; at: number } | null>(null);
 
   // 1–4 switch views. Any other printable key jumps straight into Capture with
   // that character already typed — so a thought never has to wait for a click.
@@ -62,9 +65,22 @@ export function Header() {
         return;
       }
 
-      // Focus is the only typing-proof page. Everywhere else, a keystroke means
-      // a thought worth catching, so it lands in Capture.
-      if (activeView === 'focus') return;
+      // Focus stays put: two keys in quick succession open the add box over
+      // it, one stray key does nothing.
+      if (activeView === 'focus') {
+        // Space belongs to Focus itself: it starts the timer.
+        if (e.key.length !== 1 || e.key === ' ') return;
+        const now = Date.now();
+        const prev = focusKeyRef.current;
+        if (prev && now - prev.at < 1000) {
+          focusKeyRef.current = null;
+          e.preventDefault();
+          openQuickAdd((prev.key + e.key).trimStart());
+        } else {
+          focusKeyRef.current = e.key.trim() ? { key: e.key, at: now } : null;
+        }
+        return;
+      }
 
       // Decide keeps you on the board: typing opens a small add box over it.
       if (activeView === 'decide' && e.key.length === 1 && e.key.trim()) {
@@ -95,11 +111,11 @@ export function Header() {
 
   return (
     <header
-      className={`sticky top-0 z-30 border-b border-border/60 bg-background/85 backdrop-blur-md transition-opacity duration-300 ${
+      className={`sticky top-0 z-30 border-b border-border/70 bg-background transition-opacity duration-300 ${
         isFocusMode ? 'opacity-55 hover:opacity-100 focus-within:opacity-100' : 'opacity-100'
       }`}
     >
-      <div className="mx-auto flex h-13 max-w-[1600px] items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+      <div className="mx-auto flex h-13 max-w-[1600px] items-stretch justify-between gap-4 px-4 sm:px-6 lg:px-8">
         {/* Brand */}
         <div className="flex items-center gap-2">
           <LogoMark className="size-5" />
@@ -108,11 +124,8 @@ export function Header() {
           </span>
         </div>
 
-        {/* Mode switcher — shortcut hints surface on hover, not by default */}
-        <nav
-          aria-label="Views"
-          className="group/nav flex items-center gap-0.5 rounded-xl border border-border/50 bg-muted/40 p-1"
-        >
+        {/* Plain text tabs; the current page is underlined. Shortcuts stay in the tooltip. */}
+        <nav aria-label="Views" className="flex h-full items-stretch gap-4 sm:gap-7">
           {VIEWS.map((v) => {
             const isActive = activeView === v.id;
             return (
@@ -121,24 +134,20 @@ export function Header() {
                 onClick={() => setActiveView(v.id)}
                 aria-current={isActive ? 'page' : undefined}
                 title={`${v.label} · press ${v.key}`}
-                className={`focus-ring relative flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors sm:px-3 ${
+                className={`focus-ring relative -mb-px flex items-center gap-1.5 border-b-2 text-[13px] transition-colors ${
                   isActive
-                    ? 'border border-border/60 bg-card text-foreground shadow-xs'
-                    : 'border border-transparent text-muted-foreground hover:bg-card/50 hover:text-foreground'
+                    ? 'border-foreground font-semibold text-foreground'
+                    : 'border-transparent text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {v.icon}
+                <span className="sm:hidden">{v.icon}</span>
                 <span className="hidden sm:inline">{v.label}</span>
-                <span className="kbd ml-0.5 hidden opacity-0 transition-opacity group-hover/nav:opacity-100 lg:inline-flex">
-                  {v.key}
-                </span>
                 {v.id === 'decide' && inboxCount > 0 && (
                   <span
-                    className="ml-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[9px] font-bold text-background"
+                    className="size-1.5 rounded-full bg-foreground/70"
                     title={`${inboxCount} unsorted`}
-                  >
-                    {inboxCount}
-                  </span>
+                    aria-label={`${inboxCount} unsorted`}
+                  />
                 )}
               </button>
             );
@@ -146,21 +155,94 @@ export function Header() {
         </nav>
 
         <div className="flex items-center gap-2">
-          {/* Theme — icons swap via the .dark class so there is no mount flicker */}
-          <button
-            onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-            className="focus-ring rounded-lg border border-border/50 bg-card/40 p-1.5 text-muted-foreground transition-colors hover:text-foreground"
-            title="Toggle theme"
-            aria-label="Toggle theme"
-          >
-            <Moon className="size-3.5 dark:hidden" />
-            <Sun className="hidden size-3.5 dark:block" />
-          </button>
+          <ThemeMenu />
 
           {/* Account. Sized to sit level with the theme button, not tower over it. */}
           <UserButton appearance={{ elements: { avatarBox: 'size-7' } }} />
         </div>
       </div>
     </header>
+  );
+}
+
+/* ──────── Theme menu ──────── */
+
+const THEME_CHOICES: { id: 'light' | DarkStyle; label: string }[] = [
+  { id: 'light', label: 'Light' },
+  { id: 'warm', label: 'Warm dark' },
+  { id: 'black', label: 'True black' },
+];
+
+/** Light, warm dark or true black. Dark mood is kept per browser. */
+function ThemeMenu() {
+  const { resolvedTheme, setTheme } = useTheme();
+  const [open, setOpen] = React.useState(false);
+  const [darkStyle, setDarkStyle] = React.useState<DarkStyle>(() =>
+    typeof window === 'undefined' ? 'warm' : readDarkStyle()
+  );
+  const ref = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', close);
+    };
+  }, [open]);
+
+  const current = resolvedTheme === 'dark' ? darkStyle : 'light';
+
+  const choose = (id: 'light' | DarkStyle) => {
+    if (id === 'light') {
+      setTheme('light');
+    } else {
+      applyDarkStyle(id);
+      setDarkStyle(id);
+      setTheme('dark');
+    }
+    setOpen(false);
+  };
+
+  return (
+    <div ref={ref} className="relative">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="focus-ring rounded-md p-1.5 text-muted-foreground transition-colors hover:text-foreground"
+        title="Theme"
+        aria-label="Theme"
+        aria-expanded={open}
+        aria-haspopup="menu"
+      >
+        <Moon className="size-4 dark:hidden" />
+        <Sun className="hidden size-4 dark:block" />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          className="absolute top-full right-0 z-40 mt-2 w-40 rounded-xl border border-border bg-popover p-1 shadow-lg"
+        >
+          {THEME_CHOICES.map((c) => (
+            <button
+              key={c.id}
+              role="menuitemradio"
+              aria-checked={current === c.id}
+              onClick={() => choose(c.id)}
+              className="focus-ring flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[13px] text-foreground transition-colors hover:bg-muted"
+            >
+              {c.label}
+              {current === c.id && <Check className="size-3.5 text-muted-foreground" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

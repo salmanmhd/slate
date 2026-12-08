@@ -42,6 +42,8 @@ import {
   Moon,
   FileText,
   LayoutGrid,
+  PanelLeft,
+  PanelLeftClose,
   Columns2,
 } from "lucide-react"
 
@@ -182,6 +184,28 @@ export function DecideView() {
           {/* Filters on the left; the unsorted toggle and layout switch on the right */}
           <div className="flex min-h-7 shrink-0 items-center justify-between gap-4 px-1">
             <div className="flex min-w-0 flex-1 items-center gap-3">
+              {/* Open on load when something is unsorted, hidden otherwise */}
+              <button
+                type="button"
+                onClick={() => setHideInbox((prev) => !prev)}
+                aria-pressed={!hideInbox}
+                aria-label={hideInbox ? "Show unsorted tasks" : "Hide unsorted tasks"}
+                title={hideInbox ? "Show unsorted tasks" : "Hide unsorted tasks"}
+                className={`focus-ring relative inline-flex shrink-0 items-center rounded-md p-1.5 transition-colors ${
+                  hideInbox
+                    ? "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    : "bg-muted text-foreground"
+                }`}
+              >
+                {hideInbox ? (
+                  <PanelLeft className="size-4" />
+                ) : (
+                  <PanelLeftClose className="size-4" />
+                )}
+                {hideInbox && inboxTasks.length > 0 && (
+                  <span className="absolute top-0.5 right-0.5 size-1.5 rounded-full bg-foreground" />
+                )}
+              </button>
               <CategorySwitcher className="shrink-0" />
               {(allTags.length > 0 || activeTag) && (
                 <>
@@ -214,32 +238,14 @@ export function DecideView() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              {inboxTasks.length > 0 || !hideInbox ? (
+              {inboxTasks.length === 0 && totalOpen > 0 && (
                 <button
-                  type="button"
-                  onClick={() => setHideInbox((prev) => !prev)}
-                  aria-pressed={!hideInbox}
-                  title={
-                    hideInbox ? "Show unsorted tasks" : "Hide unsorted tasks"
-                  }
-                  className={`focus-ring rounded-md px-2 py-0.5 text-xs font-medium tabular-nums transition-colors ${
-                    hideInbox
-                      ? "text-muted-foreground hover:text-foreground"
-                      : "bg-muted text-foreground"
-                  }`}
+                  onClick={() => setActiveView("focus")}
+                  className="focus-ring inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
                 >
-                  {inboxTasks.length} unsorted
+                  <Target className="size-3.5" />
+                  Start focusing
                 </button>
-              ) : (
-                totalOpen > 0 && (
-                  <button
-                    onClick={() => setActiveView("focus")}
-                    className="focus-ring inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
-                  >
-                    <Target className="size-3.5" />
-                    Start focusing
-                  </button>
-                )
               )}
 
               {!enlargedQuadrant && (
@@ -391,8 +397,6 @@ export function DecideView() {
             </section>
           </div>
         </div>
-
-        <QuickAddModal />
 
         <DragOverlay
           dropAnimation={{
@@ -641,7 +645,7 @@ function MatrixResizer({
  * Unorganised and closes, Escape closes without adding. Same parser
  * as Capture, so "call bank fri 3pm" still gets its deadline.
  */
-function QuickAddModal() {
+export function QuickAddModal() {
   const { quickAddDraft, closeQuickAdd, addTask, activeCategory } =
     useMatrixStore()
   if (quickAddDraft === null) return null
