@@ -96,3 +96,25 @@ export interface MatrixQuadrantConfig {
   accentColor: string;
   iconName: string;
 }
+
+/** Why a planned task didn't happen, as picked in the evening check-in. */
+export type MissReason = BlockerCategory | 'not_needed';
+
+/**
+ * One calendar day (local time). The plan is a snapshot taken the first time
+ * the app opens that day, so "planned vs done" compares against what the day
+ * actually started with, not whatever the list looks like later.
+ */
+export interface DayRecord {
+  /** Local date, YYYY-MM-DD. */
+  id: string;
+  plannedAt: string;
+  planned: { taskId: string; title: string }[];
+  checkIn?: {
+    at: string;
+    missed: { taskId: string; title: string; reason: MissReason }[];
+    /** Picked as tomorrow's top tasks; they join tomorrow's plan. */
+    tomorrow: string[];
+    note?: string;
+  };
+}

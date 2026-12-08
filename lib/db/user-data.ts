@@ -4,6 +4,8 @@ import type {
   AccountabilityLog,
   BlockerCategory,
   CompletionState,
+  DayRecord,
+  MissReason,
   PomodoroSession,
   Priority,
   SubTask,
@@ -26,12 +28,14 @@ export interface UserState {
   tasks: Task[];
   logs: AccountabilityLog[];
   sessions: PomodoroSession[];
+  days: DayRecord[];
 }
 
 const COLLECTIONS = {
   tasks: 'tasks',
   logs: 'accountability_logs',
   sessions: 'sessions',
+  days: 'days',
 } as const;
 
 /**
@@ -39,7 +43,7 @@ const COLLECTIONS = {
  * cannot push an unbounded payload into the cluster — they sit far above what
  * real use produces.
  */
-const LIMITS = { tasks: 5000, logs: 5000, sessions: 20000, subtasks: 200, text: 20000 };
+const LIMITS = { tasks: 5000, logs: 5000, sessions: 20000, days: 3000, subtasks: 200, text: 20000 };
 
 /** Every stored entity is keyed by owner so one user can never read another's. */
 const docId = (userId: string, id: string) => `${userId}:${id}`;
@@ -178,6 +182,42 @@ function sanitizeSession(raw: unknown): PomodoroSession | null {
   };
 }
 
+const MISS_REASONS: MissReason[] = [...BLOCKER_CATEGORIES, 'not_needed'];
+const DAY_ID = /^\d{4}-\d{2}-\d{2}$/;
+
+const taskRef = (raw: unknown): { taskId: string; title: string } | null => {
+  if (!isRecord(raw)) return null;
+  const taskId = reqStr(raw.taskId);
+  return taskId ? { taskId, title: str(raw.title) ?? '' } : null;
+};
+
+function sanitizeDay(raw: unknown): DayRecord | null {
+  if (!isRecord(raw)) return null;
+  const id = reqStr(raw.id);
+  if (!id || !DAY_ID.test(id)) return null;
+  const list = <T>(v: unknown, fn: (x: unknown) => T | null): T[] =>
+    Array.isArray(v) ? v.slice(0, 200).map(fn).filter((x): x is T => x !== null) : [];
+
+  const day: DayRecord = {
+    id,
+    plannedAt: str(raw.plannedAt) ?? new Date().toISOString(),
+    planned: list(raw.planned, taskRef),
+  };
+  const c = raw.checkIn;
+  if (isRecord(c)) {
+    day.checkIn = {
+      at: str(c.at) ?? new Date().toISOString(),
+      missed: list(c.missed, (m) => {
+        const ref = taskRef(m);
+        return ref && isRecord(m) ? { ...ref, reason: oneOf(m.reason, MISS_REASONS) ?? 'other' } : null;
+      }),
+      tomorrow: list(c.tomorrow, (t) => reqStr(t)),
+      note: str(c.note),
+    };
+  }
+  return day;
+}
+
 /** Drops duplicate ids — the first occurrence wins, matching the client arrays. */
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>();
@@ -206,6 +246,7 @@ export function sanitizeUserState(body: unknown): UserState {
     tasks: pick(b.tasks, sanitizeTask, LIMITS.tasks),
     logs: pick(b.logs, sanitizeLog, LIMITS.logs),
     sessions: pick(b.sessions, sanitizeSession, LIMITS.sessions),
+    days: pick(b.days, sanitizeDay, LIMITS.days),
   };
 }
 
@@ -274,12 +315,13 @@ async function replaceAll<T extends { id: string }>(
 export async function loadUserState(userId: string): Promise<UserState> {
   await ensureIndexes();
   const db = await getDb();
-  const [tasks, logs, sessions] = await Promise.all([
+  const [tasks, logs, sessions, days] = await Promise.all([
     readOrdered<Task>(db.collection<StoredDoc>(COLLECTIONS.tasks), userId),
     readOrdered<AccountabilityLog>(db.collection<StoredDoc>(COLLECTIONS.logs), userId),
     readOrdered<PomodoroSession>(db.collection<StoredDoc>(COLLECTIONS.sessions), userId),
+    readOrdered<DayRecord>(db.collection<StoredDoc>(COLLECTIONS.days), userId),
   ]);
-  return { tasks, logs, sessions };
+  return { tasks, logs, sessions, days };
 }
 
 export async function saveUserState(userId: string, state: UserState): Promise<void> {
@@ -289,5 +331,6 @@ export async function saveUserState(userId: string, state: UserState): Promise<v
     replaceAll(db.collection<StoredDoc>(COLLECTIONS.tasks), userId, state.tasks),
     replaceAll(db.collection<StoredDoc>(COLLECTIONS.logs), userId, state.logs),
     replaceAll(db.collection<StoredDoc>(COLLECTIONS.sessions), userId, state.sessions),
+    replaceAll(db.collection<StoredDoc>(COLLECTIONS.days), userId, state.days),
   ]);
 }

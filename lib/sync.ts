@@ -1,10 +1,11 @@
-import type { AccountabilityLog, PomodoroSession, Task } from '@/types/matrix';
+import type { AccountabilityLog, DayRecord, PomodoroSession, Task } from '@/types/matrix';
 
 /** The unit of sync: everything the server keeps for the signed-in user. */
 export interface RemoteState {
   tasks: Task[];
   logs: AccountabilityLog[];
   sessions: PomodoroSession[];
+  days: DayRecord[];
 }
 
 const ENDPOINT = '/api/state';
@@ -21,6 +22,7 @@ export async function pullRemoteState(): Promise<RemoteState> {
     tasks: data.tasks ?? [],
     logs: data.logs ?? [],
     sessions: data.sessions ?? [],
+    days: data.days ?? [],
   };
 }
 

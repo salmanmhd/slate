@@ -1,13 +1,15 @@
 import { create } from 'zustand';
 import { get, set } from 'idb-keyval';
-import { AccountabilityLog, AppView, BlockerCategory, CategoryFilter, CompletionState, PomodoroSession, Priority, SubTask, Task, TaskCategory, TaskStatus } from '@/types/matrix';
+import { AccountabilityLog, AppView, BlockerCategory, CategoryFilter, CompletionState, DayRecord, PomodoroSession, Priority, SubTask, Task, TaskCategory, TaskStatus } from '@/types/matrix';
 import { parseTaskInput } from './nlp-parser';
+import { dayKey, snapshotPlan } from './day-plan';
 import { playCompleteSound } from './sound';
 import { configureSync, flushSync, pullRemoteState, resetSync, scheduleSync } from './sync';
 
 const TASKS_STORAGE_KEY = 'focus_matrix_tasks_v1';
 const LOGS_STORAGE_KEY = 'focus_matrix_logs_v1';
 const SESSIONS_STORAGE_KEY = 'focus_matrix_sessions_v1';
+const DAYS_STORAGE_KEY = 'slate_days_v1';
 const TIMER_STORAGE_KEY = 'focus_matrix_timer_v1';
 /** Set once this account's cache has been reconciled with the server at least once. */
 const SYNCED_MARKER_KEY = 'focus_matrix_synced_v1';
@@ -70,6 +72,14 @@ interface MatrixState {
 
   sessions: PomodoroSession[];
   recordSession: (outcome: 'completed' | 'abandoned') => void;
+
+  /** One record per local day: the morning plan snapshot and the evening check-in. */
+  days: DayRecord[];
+  /** Takes today's plan snapshot if there is none yet. */
+  ensureTodayPlan: () => void;
+  saveCheckIn: (dayId: string, checkIn: NonNullable<DayRecord['checkIn']>) => void;
+  checkInOpen: boolean;
+  setCheckInOpen: (open: boolean) => void;
 
   /** Loads the signed-in account's data. Server first, local cache as fallback. */
   hydrate: (userId: string) => Promise<void>;
@@ -245,6 +255,16 @@ const writeLocalCache = async (
  * write is awaited so callers keep their existing guarantees; the server write
  * is fire-and-forget, so no mutation ever waits on the network.
  */
+/** Day records keep their own cache key; the server push sends everything. */
+const persistDays = async (days: DayRecord[]) => {
+  if (typeof window !== 'undefined') {
+    await set(scopedKey(DAYS_STORAGE_KEY), days).catch((err) =>
+      console.error('Failed to persist days:', err)
+    );
+  }
+  if (activeUserId) scheduleSync();
+};
+
 const persistData = async (
   tasks: Task[],
   logs: AccountabilityLog[],
@@ -269,6 +289,29 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
 
   timer: INITIAL_TIMER,
   sessions: [],
+  days: [],
+  checkInOpen: false,
+  setCheckInOpen: (open) => setStore({ checkInOpen: open }),
+
+  ensureTodayPlan: () => {
+    const { tasks, days } = getStore();
+    const key = dayKey();
+    if (days.some((d) => d.id === key)) return;
+    // Newest first, capped: a few years of days is plenty for Reflect.
+    const next = [snapshotPlan(tasks, days, key), ...days].slice(0, 1000);
+    setStore({ days: next });
+    persistDays(next);
+  },
+
+  saveCheckIn: (dayId, checkIn) => {
+    const { tasks, days } = getStore();
+    const existing = days.find((d) => d.id === dayId) ?? snapshotPlan(tasks, days, dayId);
+    const updated = { ...existing, checkIn };
+    const next = [updated, ...days.filter((d) => d.id !== dayId)].sort((a, b) => b.id.localeCompare(a.id));
+    setStore({ days: next, checkInOpen: false });
+    persistDays(next);
+  },
+
   setTimer: (patch) => setStore({ timer: { ...getStore().timer, ...patch } }),
 
   startTimer: (context, durationMs) => {
@@ -370,14 +413,15 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
     // The sync layer reads the live store rather than being handed a snapshot,
     // so a push always sends the newest state, not the state at queue time.
     configureSync(() => {
-      const { tasks, logs, sessions } = getStore();
-      return { tasks, logs, sessions };
+      const { tasks, logs, sessions, days } = getStore();
+      return { tasks, logs, sessions, days };
     });
 
     try {
       let localTasks = await get<Task[]>(scopedKey(TASKS_STORAGE_KEY));
       let localLogs = await get<AccountabilityLog[]>(scopedKey(LOGS_STORAGE_KEY));
       let localSessions = await get<PomodoroSession[]>(scopedKey(SESSIONS_STORAGE_KEY));
+      const localDays = await get<DayRecord[]>(scopedKey(DAYS_STORAGE_KEY));
       const storedTimer = await get<TimerState>(scopedKey(TIMER_STORAGE_KEY));
       const hasSyncedBefore = (await get<boolean>(scopedKey(SYNCED_MARKER_KEY))) === true;
 
@@ -402,8 +446,7 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
        * nothing *and* this cache has never been pushed — otherwise an account
        * cleared on another device would be resurrected by a stale cache.
        */
-      let remote: { tasks: Task[]; logs: AccountabilityLog[]; sessions: PomodoroSession[] } | null =
-        null;
+      let remote: Awaited<ReturnType<typeof pullRemoteState>> | null = null;
       try {
         remote = await pullRemoteState();
       } catch (err) {
@@ -420,6 +463,7 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
       const sourceTasks = (useRemote ? remote!.tasks : localTasks) || [];
       const sourceLogs = (useRemote ? remote!.logs : localLogs) || [];
       const sourceSessions = (useRemote ? remote!.sessions : localSessions) || [];
+      const sourceDays = (useRemote ? remote!.days : localDays) || [];
 
       if (remote) {
         await set(scopedKey(SYNCED_MARKER_KEY), true).catch(() => {});
@@ -491,12 +535,17 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
         tasks: sanitizedTasks,
         logs: sourceLogs,
         sessions,
+        days: sourceDays,
         timer: restoredTimer,
         isHydrated: true,
         // Land where the user actually has something to do: an empty app opens
         // on the blank page you can type into, otherwise straight into Focus.
         activeView: sanitizedTasks.length === 0 ? 'capture' : 'focus',
       });
+
+      if (useRemote) set(scopedKey(DAYS_STORAGE_KEY), sourceDays).catch(() => {});
+      // The plan is captured the first time the app opens each day.
+      getStore().ensureTodayPlan();
 
       // Persist the reconciled state so a second reload cannot credit the same
       // block twice.
@@ -894,7 +943,8 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   },
 
   clearAllData: async () => {
-    setStore({ tasks: [], logs: [], sessions: [], timer: INITIAL_TIMER });
+    setStore({ tasks: [], logs: [], sessions: [], days: [], timer: INITIAL_TIMER });
+    await set(scopedKey(DAYS_STORAGE_KEY), []).catch(() => {});
     await persistData([], [], []);
     persistTimer(INITIAL_TIMER);
     // Deleting everything is deliberate and one-way, so it does not wait on the
@@ -912,6 +962,8 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
       tasks: [],
       logs: [],
       sessions: [],
+      days: [],
+      checkInOpen: false,
       timer: INITIAL_TIMER,
       isHydrated: false,
       activeModalTaskId: null,
