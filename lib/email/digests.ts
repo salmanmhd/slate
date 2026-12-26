@@ -1,5 +1,5 @@
-import type { UserState } from '@/lib/db/user-data';
-import type { BlockerCategory, Task } from '@/types/matrix';
+import { formatDayInAppZone, localDayStart } from '@/lib/app-time';
+import type { AccountabilityLog, BlockerCategory, Task } from '@/types/matrix';
 
 export type DigestKind = 'morning' | 'plan' | 'evening' | 'weekly';
 export const DIGEST_KINDS: DigestKind[] = ['morning', 'plan', 'evening', 'weekly'];
@@ -10,18 +10,6 @@ export interface Digest {
 }
 
 const DAY_MS = 24 * 3600 * 1000;
-
-/**
- * The cron runs in UTC, but "today" has to mean the user's day. One offset for
- * the whole app — Slate is single-timezone. Defaults to IST.
- */
-const TZ_OFFSET_MS = Number(process.env.MAIL_TZ_OFFSET_MINUTES ?? 330) * 60_000;
-
-/** Epoch ms of local midnight for the day `now` falls in, shifted by `days`. */
-function localDayStart(now: number, days = 0): number {
-  const local = now + TZ_OFFSET_MS;
-  return local - (local % DAY_MS) - TZ_OFFSET_MS + days * DAY_MS;
-}
 
 const ts = (iso?: string | null) => (iso ? new Date(iso).getTime() : NaN);
 
@@ -62,10 +50,10 @@ function overdue(tasks: Task[], now: number): Task[] {
  * HTML — inline styles only; mail clients ignore <style>.
  * ------------------------------------------------------------------ */
 
-const esc = (s: string) =>
+export const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-function layout(heading: string, body: string, appUrl: string, cta: string): string {
+export function layout(heading: string, body: string, appUrl: string, cta: string): string {
   return `<!doctype html><html><body style="margin:0;background:#f4f4f2;font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#18181b">
 <div style="max-width:520px;margin:0 auto;padding:32px 20px">
 <p style="margin:0 0 20px;font-size:13px;font-weight:600;letter-spacing:.02em;color:#52525b">Slate</p>
@@ -78,7 +66,7 @@ ${body}
 </div></body></html>`;
 }
 
-const p = (text: string) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#3f3f46">${text}</p>`;
+export const p = (text: string) => `<p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#3f3f46">${text}</p>`;
 const label = (text: string) =>
   `<p style="margin:18px 0 6px;font-size:12px;font-weight:600;color:#71717a">${esc(text)}</p>`;
 
@@ -96,15 +84,17 @@ function list(tasks: Task[], meta?: (t: Task) => string, max = 8): string {
   return `<ul style="margin:0;padding:0;list-style:none">${rows}${more}</ul>`;
 }
 
-const fmtDate = (iso: string) =>
-  new Date(ts(iso) + TZ_OFFSET_MS).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const fmtDate = formatDayInAppZone;
 
 /* ------------------------------------------------------------------ *
  * The four emails. Each returns null when there is nothing worth saying —
  * an email you learn to ignore is worse than none.
  * ------------------------------------------------------------------ */
 
-export function buildDigest(kind: DigestKind, state: UserState, appUrl: string, now = Date.now()): Digest | null {
+export function buildDigest(
+  kind: DigestKind,
+  state: { tasks: Task[]; logs: AccountabilityLog[] },
+  appUrl: string, now = Date.now()): Digest | null {
   const { tasks, logs } = state;
   const todayStart = localDayStart(now);
   const todayEnd = localDayStart(now, 1);

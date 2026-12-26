@@ -2,6 +2,7 @@ import { clerkClient } from '@clerk/nextjs/server';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/mongodb';
 import { loadUserState } from '@/lib/db/user-data';
+import { isMine } from '@/lib/merge';
 import { buildDigest, DIGEST_KINDS, type DigestKind } from '@/lib/email/digests';
 import { sendEmail } from '@/lib/email/send';
 
@@ -30,7 +31,14 @@ export async function GET(req: NextRequest) {
 
   const appUrl = process.env.NEXT_PUBLIC_APP_URL || req.nextUrl.origin;
   const db = await getDb();
-  const userIds = (await db.collection('tasks').distinct('userId')) as string[];
+  // Someone invited to a project may have no private tasks at all.
+  const [withTasks, assigned] = await Promise.all([
+    db.collection('tasks').distinct('userId'),
+    db.collection('project_tasks').distinct('assigneeId'),
+  ]);
+  const userIds = [...new Set([...withTasks, ...assigned])].filter(
+    (id): id is string => typeof id === 'string'
+  );
   const clerk = await clerkClient();
 
   let sent = 0;
@@ -46,7 +54,9 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
-      const digest = buildDigest(kind, await loadUserState(userId), appUrl);
+      const state = await loadUserState(userId);
+      const tasks = state.tasks.filter((t) => isMine(t, userId));
+      const digest = buildDigest(kind, { ...state, tasks }, appUrl);
       if (!digest) {
         skipped++;
         continue;

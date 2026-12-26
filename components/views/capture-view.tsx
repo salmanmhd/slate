@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useMatrixStore } from '@/lib/store';
+import { useMatrixStore, useMyTasks } from '@/lib/store';
 import { parseTaskInput, formatFriendlyDate } from '@/lib/nlp-parser';
 import { extractBulkTasks } from '@/lib/bulk-parser';
 import { CATEGORIES, CATEGORY_BY_ID } from '@/lib/categories';
@@ -13,8 +13,8 @@ import { TaskCategory } from '@/types/matrix';
 import { Calendar, X, ArrowRight, CornerDownLeft, PenLine, Layers, Check } from 'lucide-react';
 
 export function CaptureView() {
+  const tasks = useMyTasks();
   const {
-    tasks,
     addTask,
     addBulkTasks,
     requestDeleteTask,

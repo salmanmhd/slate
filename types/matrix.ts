@@ -61,9 +61,76 @@ export interface Task {
   blockerCategory?: BlockerCategory;
   subtasks?: SubTask[];
   notes?: string;
+  /** Set when the task lives in a shared project; absent means it is private. */
+  projectId?: string;
+  /** Who is on the hook. Only meaningful inside a project. */
+  assigneeId?: string;
+  /** Set by the server, so whoever handed a task over hears when it is done. */
+  createdBy?: string;
 }
 
-export type AppView = 'capture' | 'decide' | 'focus' | 'timer' | 'reflect';
+export type ProjectRole = 'owner' | 'editor' | 'viewer';
+
+export interface ProjectMember {
+  userId: string;
+  role: ProjectRole;
+  name: string;
+  email?: string;
+  imageUrl?: string;
+  joinedAt: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  members: ProjectMember[];
+}
+
+export interface ProjectInvite {
+  token: string;
+  role: Exclude<ProjectRole, 'owner'>;
+  /** Present on an email invite: only that person can use it. */
+  email?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type NotificationKind =
+  | 'project_invite'
+  | 'member_joined'
+  | 'task_assigned'
+  | 'task_completed'
+  | 'deadline_changed'
+  | 'task_due_soon'
+  | 'task_overdue';
+
+export interface AppNotification {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body?: string;
+  createdAt: string;
+  readAt?: string;
+  taskId?: string;
+  projectId?: string;
+  /** Where a click goes when it is not a task, e.g. an invite page. */
+  href?: string;
+}
+
+/** A credential an AI assistant uses to reach this account over MCP. */
+export interface ApiToken {
+  id: string;
+  name: string;
+  scope: 'read' | 'write';
+  /** First characters only — the full token is shown once and never stored. */
+  hint: string;
+  createdAt: string;
+  lastUsedAt?: string;
+}
+
+export type AppView = 'capture' | 'decide' | 'focus' | 'timer' | 'reflect' | 'projects';
 
 /** One work block, recorded when it ends. The unit of the focus history. */
 export interface PomodoroSession {

@@ -1,151 +1,197 @@
-import type { AccountabilityLog, DayRecord, PomodoroSession, Task } from '@/types/matrix';
+import type { Project } from '@/types/matrix';
+import { EMPTY_STATE, diffState, mergeState, type SyncState } from './merge';
 
-/** The unit of sync: everything the server keeps for the signed-in user. */
-export interface RemoteState {
-  tasks: Task[];
-  logs: AccountabilityLog[];
-  sessions: PomodoroSession[];
-  days: DayRecord[];
-}
+/**
+ * Background sync.
+ *
+ * The store stays local-first: every edit lands in memory and IndexedDB at
+ * once, and the server catches up a moment later. This tab is only one of
+ * several writers, so what goes up is the difference from `base` — the last
+ * state the server confirmed — and what comes down is merged around whatever
+ * has not gone up yet. See lib/merge.ts.
+ *
+ * A failed push is not an error the user must handle: `base` stays where it
+ * was, so the same difference goes out with the next attempt.
+ */
 
 const ENDPOINT = '/api/state';
 
 /** Long enough that a burst of edits collapses into one write, short enough
  *  that closing the tab a second later still catches the flush. */
 const DEBOUNCE_MS = 800;
+/** Browsers refuse larger bodies on requests that outlive the page. */
+const KEEPALIVE_MAX = 60_000;
 
-export async function pullRemoteState(): Promise<RemoteState> {
-  const res = await fetch(ENDPOINT, { cache: 'no-store' });
+const POLL_VISIBLE_MS = 10_000;
+const POLL_HIDDEN_MS = 60_000;
+
+export interface RemoteState extends SyncState {
+  rev: string;
+  projects: Project[];
+}
+
+interface SyncHooks {
+  /** The live store, or null before anything is loaded. */
+  snapshot: () => SyncState | null;
+  /** Newer state from the server, already merged with unsent local edits. */
+  onRemote: (state: SyncState, projects: Project[]) => void;
+  /** Brings server rows into the exact shape the store uses. */
+  normalize: (state: SyncState) => SyncState;
+  /** The baseline moved. It is saved, so offline edits survive a reload. */
+  onSynced: () => void;
+}
+
+let hooks: SyncHooks | null = null;
+let base: SyncState = EMPTY_STATE;
+let rev: string | null = null;
+/** Changes when the account does, so a late reply cannot reach the next one. */
+let generation = 0;
+
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+/** Pushes and pulls take turns: a pull overtaking a push would undo the edit. */
+let queue: Promise<unknown> = Promise.resolve();
+
+/** Null until an account is loaded. */
+export const getSyncBase = (): SyncState | null => (hooks ? base : null);
+
+async function fetchRemote(knownRev: string | null): Promise<RemoteState | null> {
+  const res = await fetch(knownRev ? `${ENDPOINT}?rev=${knownRev}` : ENDPOINT, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Failed to load state (${res.status})`);
-  const data = (await res.json()) as Partial<RemoteState>;
+  const data = (await res.json()) as Partial<RemoteState> & { unchanged?: boolean };
+  if (data.unchanged) return null;
   return {
+    rev: data.rev ?? '',
     tasks: data.tasks ?? [],
     logs: data.logs ?? [],
     sessions: data.sessions ?? [],
     days: data.days ?? [],
+    projects: data.projects ?? [],
   };
 }
 
-export async function pushRemoteState(state: RemoteState): Promise<void> {
-  const res = await fetch(ENDPOINT, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(state),
-  });
-  if (!res.ok) throw new Error(`Failed to save state (${res.status})`);
+/** The first load, before there is a store to merge into. */
+export async function pullRemoteState(): Promise<RemoteState> {
+  return (await fetchRemote(null)) as RemoteState;
 }
 
-/* ------------------------------------------------------------------ *
- * Debounced background sync
- *
- * The store stays local-first: every mutation lands in memory and
- * IndexedDB immediately, and the server catches up a moment later. A
- * failed push is not surfaced as an error the user must handle — the
- * local copy is intact and the next mutation retries.
- * ------------------------------------------------------------------ */
-
-type SnapshotFn = () => RemoteState | null;
-
-let snapshot: SnapshotFn = () => null;
-let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-let inFlight: Promise<void> | null = null;
-/** A mutation that arrived while a push was already running. */
-let dirtyDuringFlight = false;
-let listenersBound = false;
-
-/** Points the sync layer at the live store state. Called once, on hydrate. */
-export function configureSync(fn: SnapshotFn) {
-  snapshot = fn;
-  bindUnloadFlush();
+/** Points the sync layer at the live store and at what the server already has. */
+export function configureSync(next: SyncHooks, initial: { base: SyncState; rev: string | null }) {
+  resetSync();
+  hooks = next;
+  rev = initial.rev;
+  base = initial.base;
+  hooks.onSynced();
+  bindPageEvents();
+  schedulePoll();
 }
 
 export function resetSync() {
+  generation++;
   if (debounceTimer) clearTimeout(debounceTimer);
+  if (pollTimer) clearTimeout(pollTimer);
   debounceTimer = null;
-  dirtyDuringFlight = false;
-  snapshot = () => null;
+  pollTimer = null;
+  hooks = null;
+  base = EMPTY_STATE;
+  rev = null;
 }
 
 async function push(): Promise<void> {
-  const state = snapshot();
-  if (!state) return;
+  const mine = generation;
+  const state = hooks?.snapshot();
+  const delta = state && diffState(base, state);
+  if (!state || !delta) return;
 
-  try {
-    await pushRemoteState(state);
-  } catch (err) {
-    // Local data is still correct; the next edit (or reload) will resync.
-    console.warn('Background sync failed, will retry on next change:', err);
-  }
+  const body = JSON.stringify(delta);
+  const res = await fetch(ENDPOINT, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    keepalive: body.length < KEEPALIVE_MAX,
+  });
+  if (!res.ok) throw new Error(`Failed to save state (${res.status})`);
+  const { rejected } = (await res.json()) as { rejected?: boolean };
+  if (mine !== generation) return;
+  base = state;
+  hooks?.onSynced();
+  // Something was refused (a view-only project, a task that is gone). Load the
+  // server's version, which replaces what this tab optimistically showed.
+  if (rejected) rev = null;
 }
 
-async function runPush(): Promise<void> {
-  do {
-    dirtyDuringFlight = false;
+async function pull(): Promise<void> {
+  const mine = generation;
+  const remote = await fetchRemote(rev);
+  const local = hooks?.snapshot();
+  if (mine !== generation || !hooks || !remote || !local) return;
+
+  const theirs = hooks.normalize(remote);
+  const merged = mergeState(base, local, theirs);
+  rev = remote.rev;
+  base = theirs;
+  hooks.onRemote(merged, remote.projects);
+  hooks.onSynced();
+}
+
+/** Sends what is unsent, then picks up what others changed. */
+export function syncNow(): Promise<void> {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+  const run = queue.then(async () => {
+    if (!hooks) return;
     await push();
-    // Anything that changed mid-push has to go out too, or it would sit
-    // unsent until the user happens to edit again.
-  } while (dirtyDuringFlight);
+    await pull();
+  });
+  queue = run.catch((err) => {
+    console.warn('Background sync failed, will retry:', err);
+  });
+  return queue as Promise<void>;
 }
 
 /** Queue a push. Repeated calls collapse into a single write. */
 export function scheduleSync() {
   if (typeof window === 'undefined') return;
-
-  if (inFlight) {
-    dirtyDuringFlight = true;
-    return;
-  }
-
   if (debounceTimer) clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => {
-    debounceTimer = null;
-    inFlight = runPush().finally(() => {
-      inFlight = null;
-    });
-  }, DEBOUNCE_MS);
+  debounceTimer = setTimeout(syncNow, DEBOUNCE_MS);
 }
 
-/** Push immediately and wait for it — used by destructive, one-shot actions. */
-export async function flushSync(): Promise<void> {
-  if (typeof window === 'undefined') return;
-  if (debounceTimer) {
-    clearTimeout(debounceTimer);
-    debounceTimer = null;
-  }
-  if (inFlight) await inFlight;
-  await runPush();
+function schedulePoll() {
+  if (pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(
+    async () => {
+      const mine = generation;
+      await syncNow();
+      if (mine === generation) schedulePoll();
+    },
+    document.visibilityState === 'hidden' ? POLL_HIDDEN_MS : POLL_VISIBLE_MS
+  );
 }
 
-/**
- * A tab closed mid-debounce would otherwise drop the last edit. `sendBeacon`
- * survives unload where `fetch` does not; the API accepts POST for exactly
- * this reason.
- */
-function bindUnloadFlush() {
-  if (listenersBound || typeof window === 'undefined') return;
-  listenersBound = true;
+let eventsBound = false;
 
-  const flushOnHide = () => {
-    // Only worth a beacon if a debounced write is still outstanding.
-    if (!debounceTimer && !dirtyDuringFlight) return;
-    const state = snapshot();
-    if (!state) return;
+function bindPageEvents() {
+  if (eventsBound || typeof window === 'undefined') return;
+  eventsBound = true;
 
-    if (debounceTimer) {
-      clearTimeout(debounceTimer);
-      debounceTimer = null;
-    }
-
-    try {
-      const blob = new Blob([JSON.stringify(state)], { type: 'application/json' });
-      navigator.sendBeacon(ENDPOINT, blob);
-    } catch {
-      // Nothing useful to do during unload.
-    }
-  };
-
-  window.addEventListener('pagehide', flushOnHide);
+  // Both directions matter: leaving sends the last edit while the page can
+  // still speak, returning shows what happened meanwhile.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushOnHide();
+    if (!hooks) return;
+    syncNow();
+    schedulePoll();
+  });
+  window.addEventListener('online', () => {
+    if (hooks) syncNow();
+  });
+  // A tab closed mid-debounce would otherwise drop the last edit. `sendBeacon`
+  // survives unload where `fetch` does not; sending a change twice is harmless.
+  window.addEventListener('pagehide', () => {
+    const state = hooks?.snapshot();
+    const delta = state && diffState(base, state);
+    if (!delta) return;
+    navigator.sendBeacon(ENDPOINT, new Blob([JSON.stringify(delta)], { type: 'application/json' }));
   });
 }

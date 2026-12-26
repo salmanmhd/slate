@@ -1,11 +1,12 @@
 'use client';
 
 import React from 'react';
-import { useMatrixStore } from '@/lib/store';
+import { useMatrixStore, useMyTasks } from '@/lib/store';
 import { ExcusesLedger } from './excuses-ledger';
 import { ContributionGrid } from './contribution-grid';
 import { FocusAnalysis } from './focus-analysis';
 import { SessionHistory } from './session-history';
+import { RecentlyCompleted } from './recently-completed';
 import { LaggingReport } from './lagging-report';
 import { QUADRANTS } from '@/components/quadrants';
 import { TaskStatus } from '@/types/matrix';
@@ -19,7 +20,8 @@ const QUADRANT_KEYS: Exclude<TaskStatus, 'inbox'>[] = [
 ];
 
 export function AnalyzerView() {
-  const { tasks, logs, sessions, setActiveView } = useMatrixStore();
+  const tasks = useMyTasks();
+  const { logs, sessions, setActiveView } = useMatrixStore();
 
   const total = tasks.length;
   const completed = tasks.filter((t) => t.completionState === 'completed').length;
@@ -62,6 +64,8 @@ export function AnalyzerView() {
   return (
     <div className="mx-auto w-full max-w-300 space-y-5 pb-16">
       <LaggingReport tasks={tasks} logs={logs} sessions={sessions} />
+
+      <RecentlyCompleted tasks={tasks} />
 
       <ContributionGrid sessions={sessions} tasks={tasks} />
 

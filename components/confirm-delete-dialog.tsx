@@ -51,6 +51,9 @@ export function ConfirmDeleteDialog() {
             <p className="mt-1 truncate text-xs text-muted-foreground" title={task.content}>
               {task.content}
             </p>
+            {task.projectId && (
+              <p className="mt-1 text-[11px] text-muted-foreground">It goes for everyone in the project.</p>
+            )}
             {stepCount > 0 && (
               <p className="mt-1 text-[11px] text-muted-foreground/70">
                 {stepCount} {stepCount === 1 ? 'step' : 'steps'} will go with it.

@@ -1,67 +1,46 @@
-import { auth } from '@clerk/nextjs/server';
-import { NextResponse } from 'next/server';
-import { loadUserState, sanitizeUserState, saveUserState } from '@/lib/db/user-data';
+import { readJson, requireUser, respond } from '@/lib/api';
+import { listProjects } from '@/lib/db/projects';
+import { revisionToken } from '@/lib/db/revisions';
+import { applyDelta, loadUserState, sanitizeDelta } from '@/lib/db/user-data';
+import { AppError } from '@/lib/errors';
 
 /** The Mongo driver is a Node library — it cannot run on the edge runtime. */
 export const runtime = 'nodejs';
 /** Per-user data behind a session cookie; nothing here is ever cacheable. */
 export const dynamic = 'force-dynamic';
 
-/** Well above a realistic snapshot, well below anything that could hurt Mongo. */
+/** Well above a realistic change, well below anything that could hurt Mongo. */
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
 
-const unauthorized = () => NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-
-export async function GET() {
-  const { userId } = await auth();
-  if (!userId) return unauthorized();
-
-  try {
-    const state = await loadUserState(userId);
-    return NextResponse.json(state);
-  } catch (err) {
-    console.error('[api/state] load failed:', err);
-    return NextResponse.json({ error: 'Failed to load state' }, { status: 500 });
-  }
+/**
+ * `?rev=` is the token from the last load. When nothing has changed since, the
+ * answer is just that, which is what makes polling this cheap.
+ */
+export async function GET(request: Request) {
+  return respond('api/state', async () => {
+    const userId = await requireUser();
+    const projects = await listProjects(userId);
+    // Read before the data: a write landing in between makes the token look old
+    // and costs one extra load, instead of being missed.
+    const rev = await revisionToken(userId, projects.map((p) => p.id));
+    if (new URL(request.url).searchParams.get('rev') === rev) return { rev, unchanged: true };
+    return { rev, ...(await loadUserState(userId, projects)) };
+  });
 }
 
 /**
- * Accepts the client's full snapshot and makes the stored set match it. The
- * client is authoritative: it is the only writer for a given account, and it
- * already holds every task in memory, so a whole-snapshot write is both the
- * simplest and the most consistent thing to store.
+ * Applies what the client changed, and only that. This account has other
+ * writers — teammates, other devices, an AI assistant — so a client is never
+ * taken to know the full picture.
  */
 async function writeState(request: Request) {
-  const { userId } = await auth();
-  if (!userId) return unauthorized();
-
-  const declaredLength = Number(request.headers.get('content-length') ?? 0);
-  if (declaredLength > MAX_BODY_BYTES) {
-    return NextResponse.json({ error: 'Payload too large' }, { status: 413 });
-  }
-
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-  }
-
-  try {
-    const state = sanitizeUserState(body);
-    await saveUserState(userId, state);
-    return NextResponse.json({
-      ok: true,
-      counts: {
-        tasks: state.tasks.length,
-        logs: state.logs.length,
-        sessions: state.sessions.length,
-      },
-    });
-  } catch (err) {
-    console.error('[api/state] save failed:', err);
-    return NextResponse.json({ error: 'Failed to save state' }, { status: 500 });
-  }
+  return respond('api/state', async () => {
+    const userId = await requireUser();
+    if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
+      throw new AppError(400, 'Payload too large');
+    }
+    return applyDelta(userId, sanitizeDelta(await readJson(request)));
+  });
 }
 
 export const PUT = writeState;

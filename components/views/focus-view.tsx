@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useMatrixStore } from '@/lib/store';
+import { useMatrixStore, useMyTasks } from '@/lib/store';
 import { SubTask, Task, TaskStatus } from '@/types/matrix';
 import { formatFriendlyDate } from '@/lib/nlp-parser';
 import { useNow, isOverdue } from '@/hooks/use-now';
@@ -37,7 +37,8 @@ function orderSteps(subtasks: SubTask[]): SubTask[] {
 }
 
 export function FocusView() {
-  const { tasks, activeCategory, activeModalTaskId, accountabilityModalTask, setActiveView } =
+  const tasks = useMyTasks();
+  const { activeCategory, activeModalTaskId, accountabilityModalTask, setActiveView } =
     useMatrixStore();
   const now = useNow();
   const { revealed, wake } = useIdleReveal();
@@ -178,7 +179,9 @@ function FocusCard({ task, revealed }: { task: Task; revealed: boolean }) {
     deferTask,
     openTaskDetailModal,
     openAccountabilityModal,
+    projects,
   } = useMatrixStore();
+  const project = projects.find((p) => p.id === task.projectId);
 
   const [showNotes, setShowNotes] = React.useState(false);
   const [showLater, setShowLater] = React.useState(false);
@@ -238,6 +241,7 @@ function FocusCard({ task, revealed }: { task: Task; revealed: boolean }) {
             <InlineText text={task.content} />
           </p>
         )}
+        {project && <span className="max-w-40 shrink-0 truncate text-[11px] text-muted-foreground/60">{project.name}</span>}
         {task.parsedDate && (
           <span
             className={`shrink-0 text-[11px] ${
@@ -378,7 +382,8 @@ function FocusEmptyState({
   nextAvailableAt: number | null;
   now: number;
 }) {
-  const { tasks, setActiveView, activeCategory } = useMatrixStore();
+  const tasks = useMyTasks();
+  const { setActiveView, activeCategory } = useMatrixStore();
 
   const pending = tasks.filter((t) => t.completionState === 'pending');
   const inContext =

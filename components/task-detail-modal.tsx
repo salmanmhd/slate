@@ -18,6 +18,9 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useMatrixStore } from '@/lib/store';
+import { canEditIn } from '@/lib/collab';
+import { fieldClass } from '@/components/dialog';
+import { AssigneeSelect } from '@/components/views/projects-view';
 import { Priority, SubTask, Task, TaskCategory } from '@/types/matrix';
 import { formatFriendlyDate } from '@/lib/nlp-parser';
 import { CATEGORIES, CATEGORY_BY_ID } from '@/lib/categories';
@@ -80,12 +83,25 @@ function TaskDetailContent({ task }: { task: Task }) {
     deleteSubtask,
     editSubtask,
     reorderSubtasks,
+    projects,
+    userId,
+    setTaskProject,
+    assignTask,
   } = useMatrixStore();
+  const project = projects.find((p) => p.id === task.projectId);
+  const readOnly = !canEditIn(projects, task.projectId, userId);
 
   const [title, setTitle] = React.useState(task.content);
   const [isEditingTitle, setIsEditingTitle] = React.useState(false);
   const [showDatePicker, setShowDatePicker] = React.useState(false);
   const [notes, setNotes] = React.useState(task.notes || '');
+  // A teammate or an assistant may rewrite the notes while this is open. Show
+  // theirs, unless there is something half-written here.
+  const [seenNotes, setSeenNotes] = React.useState(task.notes || '');
+  if ((task.notes || '') !== seenNotes) {
+    if (notes === seenNotes) setNotes(task.notes || '');
+    setSeenNotes(task.notes || '');
+  }
   const [newSubtask, setNewSubtask] = React.useState('');
   const subtaskInputRef = React.useRef<HTMLTextAreaElement>(null);
   const now = useNow();
@@ -228,7 +244,11 @@ function TaskDetailContent({ task }: { task: Task }) {
             </div>
           ) : (
             <button
-              onClick={() => setIsEditingTitle(true)}
+              disabled={readOnly}
+              onClick={() => {
+                setTitle(task.content);
+                setIsEditingTitle(true);
+              }}
               className="focus-ring group flex flex-1 cursor-text items-start justify-between gap-2 rounded-lg p-1 text-left transition-colors hover:bg-muted/30"
               title="Click to edit"
             >
@@ -250,7 +270,9 @@ function TaskDetailContent({ task }: { task: Task }) {
 
         {/* Two columns: the work on the left, everything about it on the right.
             Below md they stack and the whole body scrolls instead. */}
-        <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/50 md:grid md:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] md:overflow-hidden">
+        <fieldset
+          disabled={readOnly}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto border-0 border-t border-solid border-border/50 md:grid md:grid-cols-[minmax(0,1.8fr)_minmax(0,1fr)] md:overflow-hidden">
           {/* Steps */}
           <div className="flex min-h-0 flex-col md:border-r md:border-border/50">
             <div className="min-h-0 flex-1 px-6 py-4 md:overflow-y-auto">
@@ -286,6 +308,7 @@ function TaskDetailContent({ task }: { task: Task }) {
                         <SubtaskRow
                           key={sub.id}
                           sub={sub}
+                          readOnly={readOnly}
                           onToggle={() => toggleSubtask(task.id, sub.id)}
                           onDelete={() => deleteSubtask(task.id, sub.id)}
                           onRename={(content) => editSubtask(task.id, sub.id, { content })}
@@ -349,7 +372,9 @@ function TaskDetailContent({ task }: { task: Task }) {
             <NotesEditor
               value={notes}
               onChange={setNotes}
-              onCommit={() => editTaskNotes(task.id, notes)}
+              onCommit={() => {
+                if (notes !== (task.notes || '')) editTaskNotes(task.id, notes);
+              }}
               placeholder="Context, links, what done looks like… (Ctrl+B bold, Ctrl+H heading)"
             />
             <div>
@@ -455,6 +480,37 @@ function TaskDetailContent({ task }: { task: Task }) {
               </div>
             </div>
 
+            {(projects.length > 0 || project) && (
+              <div>
+                <p className="mb-1.5 text-xs text-muted-foreground">Project</p>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={project?.id ?? ''}
+                    onChange={(e) => setTaskProject(task.id, e.target.value || null)}
+                    aria-label="Project"
+                    className={`${fieldClass} max-w-full`}
+                  >
+                    <option value="">Private to me</option>
+                    {projects
+                      .filter((p) => p.id === project?.id || canEditIn(projects, p.id, userId))
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                  {project && (
+                    <AssigneeSelect
+                      task={task}
+                      project={project}
+                      onChange={(id) => assignTask(task.id, id)}
+                      className={`${fieldClass} max-w-full`}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+
             {stuckLogs.length > 0 && (
               <div className="rounded-xl bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
                 Stuck {stuckLogs.length}× · {BLOCKER_CATEGORIES[lastStuck.category].label.toLowerCase()} ·
@@ -463,17 +519,21 @@ function TaskDetailContent({ task }: { task: Task }) {
             )}
 
           </div>
-        </div>
+        </fieldset>
 
         {/* Footer */}
         <div className="flex shrink-0 items-center justify-between border-t border-border/50 px-6 py-3">
-          <button
-            onClick={() => requestDeleteTask(task.id)}
-            className="focus-ring flex items-center gap-1 rounded-md text-xs font-medium text-destructive/80 transition-colors hover:text-destructive"
-          >
-            <Trash2 className="size-3.5" />
-            Delete
-          </button>
+          {readOnly ? (
+            <p className="text-xs text-muted-foreground">You can view this project, not change it</p>
+          ) : (
+            <button
+              onClick={() => requestDeleteTask(task.id)}
+              className="focus-ring flex items-center gap-1 rounded-md text-xs font-medium text-destructive/80 transition-colors hover:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+              Delete
+            </button>
+          )}
 
           <button
             onClick={closeTaskDetailModal}
@@ -491,12 +551,14 @@ function TaskDetailContent({ task }: { task: Task }) {
 
 function SubtaskRow({
   sub,
+  readOnly,
   onToggle,
   onDelete,
   onRename,
   onTogglePriority,
 }: {
   sub: SubTask;
+  readOnly: boolean;
   onToggle: () => void;
   onDelete: () => void;
   onRename: (content: string) => void;
@@ -505,6 +567,7 @@ function SubtaskRow({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: sub.id,
     data: { type: 'subtask', sub },
+    disabled: readOnly,
   });
   const [isEditing, setIsEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(sub.content);
@@ -518,6 +581,7 @@ function SubtaskRow({
   const isHigh = sub.priority === 'high';
 
   const startEditing = () => {
+    if (readOnly) return;
     setDraft(sub.content);
     setIsEditing(true);
   };

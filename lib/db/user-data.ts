@@ -1,5 +1,9 @@
-import type { AnyBulkWriteOperation, Collection, Document } from 'mongodb';
 import { getDb } from '@/lib/mongodb';
+import { ensureIndexes } from './indexes';
+import { listProjects } from './projects';
+import { bump, userKey } from './revisions';
+import { applyTaskDelta, loadTasks } from './tasks';
+import type { StateDelta, SyncState, TaskPatch, TaskUpdate } from '@/lib/merge';
 import type {
   AccountabilityLog,
   BlockerCategory,
@@ -8,45 +12,24 @@ import type {
   MissReason,
   PomodoroSession,
   Priority,
+  Project,
   SubTask,
   Task,
   TaskCategory,
   TaskStatus,
 } from '@/types/matrix';
 
-/**
- * The shape every row shares. `_id` is a deterministic `userId:entityId`
- * string rather than an ObjectId, which makes each write an idempotent upsert.
- */
-interface StoredDoc extends Document {
-  _id: string;
-  userId: string;
-  order: number;
+/** What the app loads: your own data, plus the tasks of every project you are in. */
+export interface UserState extends SyncState {
+  projects: Project[];
 }
-
-export interface UserState {
-  tasks: Task[];
-  logs: AccountabilityLog[];
-  sessions: PomodoroSession[];
-  days: DayRecord[];
-}
-
-const COLLECTIONS = {
-  tasks: 'tasks',
-  logs: 'accountability_logs',
-  sessions: 'sessions',
-  days: 'days',
-} as const;
 
 /**
  * Upper bounds, enforced on write. They exist so a malformed or hostile client
  * cannot push an unbounded payload into the cluster — they sit far above what
  * real use produces.
  */
-const LIMITS = { tasks: 5000, logs: 5000, sessions: 20000, days: 3000, subtasks: 200, text: 20000 };
-
-/** Every stored entity is keyed by owner so one user can never read another's. */
-const docId = (userId: string, id: string) => `${userId}:${id}`;
+export const LIMITS = { tasks: 5000, logs: 5000, sessions: 20000, days: 3000, subtasks: 200, text: 20000, id: 200 };
 
 /* ------------------------------------------------------------------ *
  * Validation — the API body is untrusted, so each field is picked
@@ -85,6 +68,9 @@ const reqStr = (v: unknown): string | null => {
   return s && s.length > 0 ? s : null;
 };
 
+const reqId = (v: unknown): string | null =>
+  typeof v === 'string' && v.length > 0 && v.length <= LIMITS.id ? v : null;
+
 const oneOf = <T extends string>(v: unknown, allowed: readonly T[]): T | undefined =>
   typeof v === 'string' && (allowed as readonly string[]).includes(v) ? (v as T) : undefined;
 
@@ -102,7 +88,7 @@ const nullableStr = (v: unknown): string | null | undefined => {
 
 function sanitizeSubtask(raw: unknown): SubTask | null {
   if (!isRecord(raw)) return null;
-  const id = reqStr(raw.id);
+  const id = reqId(raw.id);
   if (!id) return null;
   return {
     id,
@@ -112,9 +98,9 @@ function sanitizeSubtask(raw: unknown): SubTask | null {
   };
 }
 
-function sanitizeTask(raw: unknown): Task | null {
+export function sanitizeTask(raw: unknown): Task | null {
   if (!isRecord(raw)) return null;
-  const id = reqStr(raw.id);
+  const id = reqId(raw.id);
   if (!id) return null;
 
   return {
@@ -137,12 +123,15 @@ function sanitizeTask(raw: unknown): Task | null {
           .filter((s): s is SubTask => s !== null)
       : [],
     notes: str(raw.notes) ?? '',
+    projectId: reqId(raw.projectId) ?? undefined,
+    // Checked against the project's members before it is stored.
+    assigneeId: reqId(raw.assigneeId) ?? undefined,
   };
 }
 
 function sanitizeLog(raw: unknown): AccountabilityLog | null {
   if (!isRecord(raw)) return null;
-  const id = reqStr(raw.id);
+  const id = reqId(raw.id);
   const taskId = reqStr(raw.taskId);
   if (!id || !taskId) return null;
 
@@ -162,7 +151,7 @@ function sanitizeLog(raw: unknown): AccountabilityLog | null {
 
 function sanitizeSession(raw: unknown): PomodoroSession | null {
   if (!isRecord(raw)) return null;
-  const id = reqStr(raw.id);
+  const id = reqId(raw.id);
   const startedAt = reqStr(raw.startedAt);
   const endedAt = reqStr(raw.endedAt);
   if (!id || !startedAt || !endedAt) return null;
@@ -193,7 +182,7 @@ const taskRef = (raw: unknown): { taskId: string; title: string } | null => {
 
 function sanitizeDay(raw: unknown): DayRecord | null {
   if (!isRecord(raw)) return null;
-  const id = reqStr(raw.id);
+  const id = reqId(raw.id);
   if (!id || !DAY_ID.test(id)) return null;
   const list = <T>(v: unknown, fn: (x: unknown) => T | null): T[] =>
     Array.isArray(v) ? v.slice(0, 200).map(fn).filter((x): x is T => x !== null) : [];
@@ -221,32 +210,61 @@ function sanitizeDay(raw: unknown): DayRecord | null {
 /** Drops duplicate ids — the first occurrence wins, matching the client arrays. */
 function dedupeById<T extends { id: string }>(items: T[]): T[] {
   const seen = new Set<string>();
-  const out: T[] = [];
-  for (const item of items) {
-    if (seen.has(item.id)) continue;
-    seen.add(item.id);
-    out.push(item);
-  }
-  return out;
+  return items.filter((item) => !seen.has(item.id) && seen.add(item.id));
 }
 
-/** Turns an untrusted request body into a state snapshot safe to persist. */
-export function sanitizeUserState(body: unknown): UserState {
+function pick<T extends { id: string }>(
+  value: unknown,
+  fn: (raw: unknown) => T | null,
+  limit: number
+): T[] {
+  return Array.isArray(value)
+    ? dedupeById(value.slice(0, limit).map(fn).filter((v): v is T => v !== null))
+    : [];
+}
+
+const ids = (value: unknown, limit: number): string[] =>
+  Array.isArray(value) ? value.slice(0, limit).map(reqId).filter((v): v is string => v !== null) : [];
+
+function sanitizeUpdate(raw: unknown): TaskUpdate | null {
+  if (!isRecord(raw) || !isRecord(raw.set)) return null;
+  const id = reqId(raw.id);
+  if (!id) return null;
+  return {
+    id,
+    // Field values are checked once merged into the stored task; see patchTasks.
+    set: raw.set as TaskPatch,
+    subtasksBase: Array.isArray(raw.subtasksBase)
+      ? pick(raw.subtasksBase, sanitizeSubtask, LIMITS.subtasks)
+      : undefined,
+  };
+}
+
+/** Turns an untrusted request body into a delta safe to apply. */
+export function sanitizeDelta(body: unknown): StateDelta {
   const b = isRecord(body) ? body : {};
-  const pick = <T extends { id: string }>(
+  const list = <T extends { id: string }>(
     value: unknown,
     fn: (raw: unknown) => T | null,
     limit: number
-  ): T[] =>
-    Array.isArray(value)
-      ? dedupeById(value.slice(0, limit).map(fn).filter((v): v is T => v !== null))
-      : [];
+  ) => ({
+    // A bare array is a tab still running the version that sent whole snapshots.
+    // Its rows are taken, but it no longer gets to delete what it did not know.
+    upsert: pick(isRecord(value) ? value.upsert : value, fn, limit),
+    remove: isRecord(value) ? ids(value.remove, limit) : [],
+  });
 
+  const tasks = isRecord(b.tasks) ? b.tasks : { create: b.tasks };
   return {
-    tasks: pick(b.tasks, sanitizeTask, LIMITS.tasks),
-    logs: pick(b.logs, sanitizeLog, LIMITS.logs),
-    sessions: pick(b.sessions, sanitizeSession, LIMITS.sessions),
-    days: pick(b.days, sanitizeDay, LIMITS.days),
+    tasks: {
+      create: pick(tasks.create, sanitizeTask, LIMITS.tasks),
+      update: pick(tasks.update, sanitizeUpdate, LIMITS.tasks),
+      remove: ids(tasks.remove, LIMITS.tasks),
+      order: Array.isArray(tasks.order) ? ids(tasks.order, LIMITS.tasks * 2) : undefined,
+    },
+    logs: list(b.logs, sanitizeLog, LIMITS.logs),
+    sessions: list(b.sessions, sanitizeSession, LIMITS.sessions),
+    days: list(b.days, sanitizeDay, LIMITS.days),
   };
 }
 
@@ -254,83 +272,60 @@ export function sanitizeUserState(body: unknown): UserState {
  * Persistence
  * ------------------------------------------------------------------ */
 
-let indexesReady: Promise<void> | null = null;
-
-/**
- * Built once per process. `order` is part of the index because every read is an
- * ordered scan of a single user's rows — the client holds these as arrays whose
- * order carries meaning (matrix ordering, newest-first history).
- */
-function ensureIndexes(): Promise<void> {
-  indexesReady ??= (async () => {
-    const db = await getDb();
-    await Promise.all(
-      Object.values(COLLECTIONS).map((name) =>
-        db.collection(name).createIndex({ userId: 1, order: 1 })
-      )
-    );
-  })().catch((err) => {
-    // A failed build must not wedge the process into never trying again.
-    indexesReady = null;
-    throw err;
-  });
-  return indexesReady;
+interface OwnedDoc {
+  _id: string;
+  userId: string;
 }
 
-async function readOrdered<T>(collection: Collection<StoredDoc>, userId: string): Promise<T[]> {
-  const docs = await collection
+/** Private records: one writer, no sharing. Keyed by owner so nobody can reach another's. */
+async function readOwned<T>(name: string, userId: string, newestFirst: (item: T) => string): Promise<T[]> {
+  const docs = await (await getDb())
+    .collection<OwnedDoc>(name)
     .find({ userId }, { projection: { _id: 0, userId: 0, order: 0 } })
-    .sort({ order: 1 })
     .toArray();
-  return docs as T[];
+  return (docs as T[]).sort((a, b) => newestFirst(b).localeCompare(newestFirst(a)));
 }
 
-/**
- * Replaces one collection's rows for a user with `items`, preserving array order
- * via an explicit `order` field. Rows whose id is no longer present are removed,
- * so the stored set mirrors the client snapshot exactly.
- */
-async function replaceAll<T extends { id: string }>(
-  collection: Collection<StoredDoc>,
+async function writeOwned<T extends { id: string }>(
+  name: string,
   userId: string,
-  items: T[]
-): Promise<void> {
-  if (items.length > 0) {
-    const ops: AnyBulkWriteOperation<StoredDoc>[] = items.map((item, order) => ({
-      replaceOne: {
-        filter: { _id: docId(userId, item.id) },
-        replacement: { userId, order, ...item },
-        upsert: true,
-      },
-    }));
-    await collection.bulkWrite(ops, { ordered: false });
-  }
-
-  await collection.deleteMany({
-    userId,
-    _id: { $nin: items.map((item) => docId(userId, item.id)) },
-  });
+  { upsert, remove }: { upsert: T[]; remove: string[] }
+): Promise<boolean> {
+  if (upsert.length === 0 && remove.length === 0) return false;
+  const docId = (id: string) => `${userId}:${id}`;
+  await (await getDb()).collection<OwnedDoc>(name).bulkWrite(
+    [
+      ...upsert.map((item) => ({
+        replaceOne: { filter: { _id: docId(item.id) }, replacement: { userId, ...item }, upsert: true },
+      })),
+      ...(remove.length ? [{ deleteMany: { filter: { userId, _id: { $in: remove.map(docId) } } } }] : []),
+    ],
+    { ordered: false }
+  );
+  return true;
 }
 
-export async function loadUserState(userId: string): Promise<UserState> {
+export async function loadUserState(userId: string, known?: Project[]): Promise<UserState> {
   await ensureIndexes();
-  const db = await getDb();
+  const projects = known ?? (await listProjects(userId));
   const [tasks, logs, sessions, days] = await Promise.all([
-    readOrdered<Task>(db.collection<StoredDoc>(COLLECTIONS.tasks), userId),
-    readOrdered<AccountabilityLog>(db.collection<StoredDoc>(COLLECTIONS.logs), userId),
-    readOrdered<PomodoroSession>(db.collection<StoredDoc>(COLLECTIONS.sessions), userId),
-    readOrdered<DayRecord>(db.collection<StoredDoc>(COLLECTIONS.days), userId),
+    loadTasks(userId, projects),
+    readOwned<AccountabilityLog>('accountability_logs', userId, (l) => l.loggedAt),
+    readOwned<PomodoroSession>('sessions', userId, (s) => s.endedAt),
+    readOwned<DayRecord>('days', userId, (d) => d.id),
   ]);
-  return { tasks, logs, sessions, days };
+  return { tasks, logs, sessions, days, projects };
 }
 
-export async function saveUserState(userId: string, state: UserState): Promise<void> {
+/** `rejected` is true when something was refused, so the client should reload. */
+export async function applyDelta(userId: string, delta: StateDelta): Promise<{ rejected: boolean }> {
   await ensureIndexes();
-  const db = await getDb();
-  await Promise.all([
-    replaceAll(db.collection<StoredDoc>(COLLECTIONS.tasks), userId, state.tasks),
-    replaceAll(db.collection<StoredDoc>(COLLECTIONS.logs), userId, state.logs),
-    replaceAll(db.collection<StoredDoc>(COLLECTIONS.sessions), userId, state.sessions),
-    replaceAll(db.collection<StoredDoc>(COLLECTIONS.days), userId, state.days),
+  const [tasks, ...owned] = await Promise.all([
+    applyTaskDelta(userId, delta.tasks),
+    writeOwned('accountability_logs', userId, delta.logs),
+    writeOwned('sessions', userId, delta.sessions),
+    writeOwned('days', userId, delta.days),
   ]);
+  if (owned.some(Boolean)) await bump([userKey(userId)]);
+  return tasks;
 }

@@ -11,12 +11,16 @@ import { PomodoroView } from '@/components/views/pomodoro-view';
 import { AnalyzerView } from '@/components/analyzer/analyzer-view';
 import { AccountabilityDialog } from '@/components/accountability/accountability-dialog';
 import { StuckNextStep } from '@/components/accountability/stuck-next-step';
+import { ProjectsView } from '@/components/views/projects-view';
+import { ShareDialog } from '@/components/share-dialog';
+import { ConnectDialog } from '@/components/connect-dialog';
+import { useNotificationPolling } from '@/hooks/use-notification-polling';
 import { TaskDetailModal } from '@/components/task-detail-modal';
 import { ConfirmDeleteDialog } from '@/components/confirm-delete-dialog';
 
 export function SlateApp() {
   const { isLoaded, userId } = useAuth();
-  const { isHydrated, hydrate, resetForSignOut, activeView } = useMatrixStore();
+  const { isHydrated, hydrate, resetForSignOut, activeView, openProject } = useMatrixStore();
 
   /**
    * Data is loaded per account, so hydration waits for Clerk and re-runs if the
@@ -31,6 +35,17 @@ export function SlateApp() {
     }
     hydrate(userId);
   }, [isLoaded, userId, hydrate, resetForSignOut]);
+
+  useNotificationPolling(isHydrated);
+
+  // Arriving from an invite lands in the project you just joined.
+  React.useEffect(() => {
+    if (!isHydrated) return;
+    const id = new URLSearchParams(window.location.search).get('project');
+    if (!id) return;
+    window.history.replaceState(null, '', window.location.pathname);
+    openProject(id);
+  }, [isHydrated, openProject]);
 
   if (!isLoaded || !isHydrated) {
     return (
@@ -51,6 +66,7 @@ export function SlateApp() {
           {activeView === 'focus' && <FocusView />}
           {activeView === 'timer' && <PomodoroView />}
           {activeView === 'reflect' && <AnalyzerView />}
+          {activeView === 'projects' && <ProjectsView />}
         </div>
       </main>
       <AccountabilityDialog />
@@ -58,6 +74,8 @@ export function SlateApp() {
       <TaskDetailModal />
       <ConfirmDeleteDialog />
       <QuickAddModal />
+      <ShareDialog />
+      <ConnectDialog />
     </div>
   );
 }

@@ -20,7 +20,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
-import { useMatrixStore } from "@/lib/store"
+import { useMatrixStore, useMyTasks } from "@/lib/store"
 import { Task, TaskStatus } from "@/types/matrix"
 import { formatFriendlyDate } from "@/lib/nlp-parser"
 import { QUADRANTS } from "@/components/quadrants"
@@ -57,8 +57,8 @@ const QUADRANT_IDS: TaskStatus[] = [
 ]
 
 export function DecideView() {
+  const tasks = useMyTasks()
   const {
-    tasks,
     moveTask,
     reorderTasks,
     setActiveView,
@@ -896,7 +896,9 @@ function TaskCard({
     setTaskCategory,
     activeCategory,
     logs,
+    projects,
   } = useMatrixStore()
+  const project = projects.find((p) => p.id === task.projectId)
   const [blockedHint, setBlockedHint] = React.useState(false)
   const now = useNow()
 
@@ -989,6 +991,15 @@ function TaskCard({
             className="mt-1 size-3 shrink-0 text-muted-foreground/40"
             aria-label="Has notes"
           />
+        )}
+
+        {project && (
+          <span
+            className="mt-0.5 max-w-28 shrink-0 truncate text-[11px] text-muted-foreground"
+            title={`Shared in ${project.name}`}
+          >
+            {project.name}
+          </span>
         )}
 
         {activeCategory === "all" && (

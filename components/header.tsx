@@ -2,11 +2,12 @@
 
 import React from 'react';
 import { UserButton } from '@clerk/nextjs';
-import { useMatrixStore } from '@/lib/store';
+import { useMatrixStore, useMyTasks } from '@/lib/store';
 import { AppView } from '@/types/matrix';
 import { useTheme } from 'next-themes';
 import { LogoMark } from '@/components/logo';
-import { PenLine, LayoutGrid, Target, Timer, LineChart, Moon, Sun, Check } from 'lucide-react';
+import { NotificationBell } from '@/components/notification-bell';
+import { PenLine, LayoutGrid, Target, Timer, LineChart, Users, Plug, Moon, Sun, Check } from 'lucide-react';
 import { applyDarkStyle, readDarkStyle, type DarkStyle } from '@/lib/dark-style';
 
 const VIEWS: { id: AppView; icon: React.ReactNode; label: string; key: string }[] = [
@@ -15,13 +16,16 @@ const VIEWS: { id: AppView; icon: React.ReactNode; label: string; key: string }[
   { id: 'focus', icon: <Target className="size-3.5" />, label: 'Focus', key: '3' },
   { id: 'timer', icon: <Timer className="size-3.5" />, label: 'Timer', key: '4' },
   { id: 'reflect', icon: <LineChart className="size-3.5" />, label: 'Reflect', key: '5' },
+  { id: 'projects', icon: <Users className="size-3.5" />, label: 'Projects', key: '6' },
 ];
 
 export function Header() {
+  const tasks = useMyTasks();
   const {
     activeView,
     setActiveView,
-    tasks,
+    dialog,
+    openDialog,
     appendCaptureDraft,
     stuckNextStep,
     quickAddDraft,
@@ -34,7 +38,7 @@ export function Header() {
   // on the keyboard never opens anything.
   const focusKeyRef = React.useRef<{ key: string; at: number } | null>(null);
 
-  // 1–4 switch views. Any other printable key jumps straight into Capture with
+  // 1–6 switch views. Any other printable key jumps straight into Capture with
   // that character already typed — so a thought never has to wait for a click.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -43,6 +47,7 @@ export function Header() {
         !target ||
         target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
         target.isContentEditable ||
         e.metaKey ||
         e.ctrlKey ||
@@ -54,7 +59,7 @@ export function Header() {
       }
 
       // A modal owns the keyboard while it is open.
-      if (activeModalTaskId || accountabilityModalTask || stuckNextStep || quickAddDraft !== null) return;
+      if (activeModalTaskId || accountabilityModalTask || stuckNextStep || quickAddDraft !== null || dialog) return;
       // The timer page owns Space; don't let it also type into Capture.
       if (activeView === 'timer' && (e.code === 'Space' || e.key === ' ')) return;
 
@@ -64,6 +69,9 @@ export function Header() {
         setActiveView(view.id);
         return;
       }
+
+      // Projects has its own fields; a stray key must not carry you off to Capture.
+      if (activeView === 'projects') return;
 
       // Focus stays put: two keys in quick succession open the add box over
       // it, one stray key does nothing.
@@ -98,7 +106,7 @@ export function Header() {
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [activeView, activeModalTaskId, accountabilityModalTask, stuckNextStep, quickAddDraft, openQuickAdd, setActiveView, appendCaptureDraft]);
+  }, [activeView, activeModalTaskId, accountabilityModalTask, stuckNextStep, quickAddDraft, dialog, openQuickAdd, setActiveView, appendCaptureDraft]);
 
   // The inbox is never filtered, so this counts everything unsorted.
   const inboxCount = tasks.filter(
@@ -154,7 +162,16 @@ export function Header() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1 sm:gap-2">
+          <button
+            onClick={() => openDialog({ kind: 'connect' })}
+            className="focus-ring rounded-md p-1.5 text-muted-foreground transition-colors hover:text-foreground"
+            title="Connect your AI"
+            aria-label="Connect your AI"
+          >
+            <Plug className="size-4" />
+          </button>
+          <NotificationBell />
           <ThemeMenu />
 
           {/* Account. Sized to sit level with the theme button, not tower over it. */}

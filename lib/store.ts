@@ -1,15 +1,21 @@
+import { useMemo } from 'react';
 import { create } from 'zustand';
-import { get, set } from 'idb-keyval';
-import { AccountabilityLog, AppView, BlockerCategory, CategoryFilter, CompletionState, DayRecord, PomodoroSession, Priority, SubTask, Task, TaskCategory, TaskStatus } from '@/types/matrix';
+import { get, set, setMany } from 'idb-keyval';
+import { AccountabilityLog, AppView, BlockerCategory, CategoryFilter, CompletionState, DayRecord, PomodoroSession, Priority, Project, SubTask, Task, TaskCategory, TaskStatus } from '@/types/matrix';
+import { CATEGORY_BY_ID } from './categories';
 import { parseTaskInput } from './nlp-parser';
 import { dayKey, snapshotPlan } from './day-plan';
 import { playCompleteSound } from './sound';
-import { configureSync, flushSync, pullRemoteState, resetSync, scheduleSync } from './sync';
+import { EMPTY_STATE, diffState, isMine, mergeState, type SyncState } from './merge';
+import { configureSync, getSyncBase, pullRemoteState, resetSync, scheduleSync, syncNow } from './sync';
 
 const TASKS_STORAGE_KEY = 'focus_matrix_tasks_v1';
 const LOGS_STORAGE_KEY = 'focus_matrix_logs_v1';
 const SESSIONS_STORAGE_KEY = 'focus_matrix_sessions_v1';
 const DAYS_STORAGE_KEY = 'slate_days_v1';
+const PROJECTS_STORAGE_KEY = 'slate_projects_v1';
+/** The last state the server confirmed; what differs from it is still unsent. */
+const SYNC_BASE_KEY = 'slate_sync_base_v1';
 const TIMER_STORAGE_KEY = 'focus_matrix_timer_v1';
 /** Set once this account's cache has been reconciled with the server at least once. */
 const SYNCED_MARKER_KEY = 'focus_matrix_synced_v1';
@@ -29,8 +35,44 @@ const STALE_BLOCK_MS = 12 * 3600_000;
 /** How far past its deadline a block may be found and still count as completed. */
 const GRACE_MS = 10 * 60_000;
 
+/** One shape for tasks from the server, the cache and older versions alike. */
+const normalizeTask = (t: Task): Task => ({
+  ...t,
+  notes: t.notes || '',
+  // Tasks saved before categories existed simply have none.
+  category: t.category && t.category in CATEGORY_BY_ID ? t.category : undefined,
+  deferUntil: typeof t.deferUntil === 'string' ? t.deferUntil : undefined,
+  subtasks: (t.subtasks || []).map((s) => ({ ...s, priority: s.priority || 'normal' })),
+});
+
+const normalizeState = (state: SyncState): SyncState => ({
+  tasks: state.tasks.map(normalizeTask),
+  logs: state.logs,
+  sessions: state.sessions,
+  days: state.days,
+});
+
+export type AppDialog = { kind: 'connect' } | { kind: 'share'; projectId: string };
+
 interface MatrixState {
+  /** The signed-in account. */
+  userId: string | null;
+  /**
+   * Your own tasks and every task of the projects you are in. Pages about *your*
+   * work read `useMyTasks()` instead, which leaves out what is not on you.
+   */
   tasks: Task[];
+  projects: Project[];
+  /** The project open on the Projects page; null shows the list. */
+  activeProjectId: string | null;
+  openProject: (projectId: string | null) => void;
+  /** Sharing and AI-connection panes. Held here so the header knows to stay off the keyboard. */
+  dialog: AppDialog | null;
+  openDialog: (dialog: AppDialog) => void;
+  closeDialog: () => void;
+  /** Share a task with a project, or take it back with null. */
+  setTaskProject: (taskId: string, projectId: string | null) => void;
+  assignTask: (taskId: string, userId: string | null) => void;
   logs: AccountabilityLog[];
   isHydrated: boolean;
   activeView: AppView;
@@ -92,7 +134,7 @@ interface MatrixState {
   closeTaskDetailModal: () => void;
 
   // Task CRUD
-  addTask: (rawInput: string, customStatus?: TaskStatus, initialSubtasks?: { content: string; priority: Priority }[], initialNotes?: string, explicitCategory?: TaskCategory) => Task;
+  addTask: (rawInput: string, customStatus?: TaskStatus, initialSubtasks?: { content: string; priority: Priority }[], initialNotes?: string, explicitCategory?: TaskCategory, projectId?: string) => Task;
   addBulkTasks: (items: Array<{ rawInput: string; customStatus?: TaskStatus; category?: TaskCategory; initialNotes?: string }>) => Task[];
   updateTask: (id: string, updates: Partial<Task>) => void;
   editTaskContent: (id: string, newContent: string) => void;
@@ -231,20 +273,23 @@ const buildSession = (
 };
 
 /**
- * Writes the local cache and queues a debounced push to the account. The cache
- * write is awaited so callers keep their existing guarantees; the server write
- * is fire-and-forget so no mutation ever waits on the network.
+ * Writes everything this browser keeps for the account in one transaction, the
+ * sync baseline included. They have to match: rows saved next to a baseline from
+ * another tab would make a task this tab never saw look like one it deleted.
  */
-const writeLocalCache = async (
-  tasks: Task[],
-  logs: AccountabilityLog[],
-  sessions?: PomodoroSession[]
-) => {
-  if (typeof window === 'undefined') return;
+const writeLocalCache = async (changed: Partial<SyncState> = {}) => {
+  const base = getSyncBase();
+  if (typeof window === 'undefined' || !base) return;
+  const state = { ...useMatrixStore.getState(), ...changed };
   try {
-    await set(scopedKey(TASKS_STORAGE_KEY), tasks);
-    await set(scopedKey(LOGS_STORAGE_KEY), logs);
-    if (sessions) await set(scopedKey(SESSIONS_STORAGE_KEY), sessions);
+    await setMany([
+      [scopedKey(TASKS_STORAGE_KEY), state.tasks],
+      [scopedKey(LOGS_STORAGE_KEY), state.logs],
+      [scopedKey(SESSIONS_STORAGE_KEY), state.sessions],
+      [scopedKey(DAYS_STORAGE_KEY), state.days],
+      [scopedKey(PROJECTS_STORAGE_KEY), state.projects],
+      [scopedKey(SYNC_BASE_KEY), base],
+    ]);
   } catch (err) {
     console.error('Failed to persist to IndexedDB:', err);
   }
@@ -255,27 +300,35 @@ const writeLocalCache = async (
  * write is awaited so callers keep their existing guarantees; the server write
  * is fire-and-forget, so no mutation ever waits on the network.
  */
-/** Day records keep their own cache key; the server push sends everything. */
-const persistDays = async (days: DayRecord[]) => {
-  if (typeof window !== 'undefined') {
-    await set(scopedKey(DAYS_STORAGE_KEY), days).catch((err) =>
-      console.error('Failed to persist days:', err)
-    );
-  }
+const persist = async (changed: Partial<SyncState>) => {
+  await writeLocalCache(changed);
   if (activeUserId) scheduleSync();
 };
 
-const persistData = async (
-  tasks: Task[],
-  logs: AccountabilityLog[],
-  sessions?: PomodoroSession[]
-) => {
-  await writeLocalCache(tasks, logs, sessions);
-  if (activeUserId) scheduleSync();
-};
+const persistDays = (days: DayRecord[]) => persist({ days });
+
+const persistData = (tasks: Task[], logs: AccountabilityLog[], sessions?: PomodoroSession[]) =>
+  persist({ tasks, logs, ...(sessions ? { sessions } : {}) });
 
 export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
+  userId: null,
   tasks: [],
+  projects: [],
+  activeProjectId: null,
+  openProject: (projectId) => setStore({ activeView: 'projects', activeProjectId: projectId }),
+
+  dialog: null,
+  openDialog: (dialog) => setStore({ dialog }),
+  closeDialog: () => setStore({ dialog: null }),
+
+  setTaskProject: (taskId, projectId) => {
+    getStore().updateTask(taskId, { projectId: projectId ?? undefined, assigneeId: undefined });
+  },
+
+  assignTask: (taskId, userId) => {
+    getStore().updateTask(taskId, { assigneeId: userId ?? undefined });
+  },
+
   logs: [],
   isHydrated: false,
   activeView: 'focus',
@@ -294,7 +347,8 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   setCheckInOpen: (open) => setStore({ checkInOpen: open }),
 
   ensureTodayPlan: () => {
-    const { tasks, days } = getStore();
+    const { days, userId } = getStore();
+    const tasks = getStore().tasks.filter((t) => isMine(t, userId));
     const key = dayKey();
     if (days.some((d) => d.id === key)) return;
     // Newest first, capped: a few years of days is plenty for Reflect.
@@ -304,7 +358,8 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   },
 
   saveCheckIn: (dayId, checkIn) => {
-    const { tasks, days } = getStore();
+    const { days, userId } = getStore();
+    const tasks = getStore().tasks.filter((t) => isMine(t, userId));
     const existing = days.find((d) => d.id === dayId) ?? snapshotPlan(tasks, days, dayId);
     const updated = { ...existing, checkIn };
     const next = [updated, ...days.filter((d) => d.id !== dayId)].sort((a, b) => b.id.localeCompare(a.id));
@@ -409,19 +464,16 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   hydrate: async (userId) => {
     if (typeof window === 'undefined') return;
 
+    // Nothing may sync while accounts are changing over.
+    resetSync();
     activeUserId = userId;
-    // The sync layer reads the live store rather than being handed a snapshot,
-    // so a push always sends the newest state, not the state at queue time.
-    configureSync(() => {
-      const { tasks, logs, sessions, days } = getStore();
-      return { tasks, logs, sessions, days };
-    });
-
     try {
       let localTasks = await get<Task[]>(scopedKey(TASKS_STORAGE_KEY));
       let localLogs = await get<AccountabilityLog[]>(scopedKey(LOGS_STORAGE_KEY));
       let localSessions = await get<PomodoroSession[]>(scopedKey(SESSIONS_STORAGE_KEY));
       const localDays = await get<DayRecord[]>(scopedKey(DAYS_STORAGE_KEY));
+      const localProjects = await get<Project[]>(scopedKey(PROJECTS_STORAGE_KEY));
+      const storedBase = await get<SyncState>(scopedKey(SYNC_BASE_KEY));
       const storedTimer = await get<TimerState>(scopedKey(TIMER_STORAGE_KEY));
       const hasSyncedBefore = (await get<boolean>(scopedKey(SYNCED_MARKER_KEY))) === true;
 
@@ -441,29 +493,34 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
         }
       }
 
-      /**
-       * The account is authoritative. Local data only wins when the server has
-       * nothing *and* this cache has never been pushed — otherwise an account
-       * cleared on another device would be resurrected by a stale cache.
-       */
+      const local = normalizeState({
+        tasks: localTasks || [],
+        logs: localLogs || [],
+        sessions: localSessions || [],
+        days: localDays || [],
+      });
+
       let remote: Awaited<ReturnType<typeof pullRemoteState>> | null = null;
       try {
         remote = await pullRemoteState();
       } catch (err) {
         console.warn('Could not reach the server; opening from the local cache.', err);
       }
+      // Signed out, or switched account, while that was loading.
+      if (activeUserId !== userId) return;
 
+      /**
+       * What the server last confirmed to this browser. Comparing against it
+       * tells an edit made offline (send it) from a row deleted elsewhere (drop
+       * it). Without that record the account is authoritative; local data only
+       * counts as unsent when it was never synced *and* the account is empty.
+       */
       const remoteIsEmpty =
-        !remote || (!remote.tasks.length && !remote.logs.length && !remote.sessions.length);
-      const localHasData = !!(localTasks?.length || localLogs?.length || localSessions?.length);
-      /** Local data that the server has never seen — push it up after hydrating. */
-      const needsInitialPush = !!remote && remoteIsEmpty && !hasSyncedBefore && localHasData;
-      const useRemote = !!remote && !needsInitialPush;
-
-      const sourceTasks = (useRemote ? remote!.tasks : localTasks) || [];
-      const sourceLogs = (useRemote ? remote!.logs : localLogs) || [];
-      const sourceSessions = (useRemote ? remote!.sessions : localSessions) || [];
-      const sourceDays = (useRemote ? remote!.days : localDays) || [];
+        !remote || (!remote.tasks.some((t) => !t.projectId) && !remote.logs.length && !remote.sessions.length);
+      const base = storedBase ?? (!hasSyncedBefore && remoteIsEmpty ? EMPTY_STATE : local);
+      const confirmed = remote ? normalizeState(remote) : base;
+      const source = remote ? mergeState(base, local, confirmed) : local;
+      const projects = remote?.projects ?? localProjects ?? [];
 
       if (remote) {
         await set(scopedKey(SYNCED_MARKER_KEY), true).catch(() => {});
@@ -480,8 +537,7 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
        */
       const now = Date.now();
       let restoredTimer: TimerState = INITIAL_TIMER;
-      let sessions = sourceSessions;
-      let creditedOnRestore = false;
+      let sessions = source.sessions;
 
       if (storedTimer) {
         const idle: TimerState = {
@@ -502,7 +558,6 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
           const session = buildSession(storedTimer, 'completed', storedTimer.deadline);
           if (session) {
             sessions = [session, ...sessions];
-            creditedOnRestore = true;
           }
           restoredTimer = {
             ...storedTimer,
@@ -518,32 +573,54 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
           restoredTimer = idle;
         }
       }
-      const validCategories: TaskCategory[] = ['work', 'personal', 'content'];
-      const sanitizedTasks = sourceTasks.map((t) => ({
-        ...t,
-        notes: t.notes || '',
-        // Tasks saved before categories existed simply have none.
-        category:
-          t.category && validCategories.includes(t.category) ? t.category : undefined,
-        deferUntil: typeof t.deferUntil === 'string' ? t.deferUntil : undefined,
-        subtasks: (t.subtasks || []).map((s) => ({
-          ...s,
-          priority: s.priority || 'normal',
-        })),
-      }));
+
       setStore({
-        tasks: sanitizedTasks,
-        logs: sourceLogs,
+        userId,
+        tasks: source.tasks,
+        projects,
+        logs: source.logs,
         sessions,
-        days: sourceDays,
+        days: source.days,
         timer: restoredTimer,
         isHydrated: true,
         // Land where the user actually has something to do: an empty app opens
         // on the blank page you can type into, otherwise straight into Focus.
-        activeView: sanitizedTasks.length === 0 ? 'capture' : 'focus',
+        activeView: source.tasks.some((t) => isMine(t, userId)) ? 'focus' : 'capture',
       });
 
-      if (useRemote) set(scopedKey(DAYS_STORAGE_KEY), sourceDays).catch(() => {});
+      // The sync layer reads the live store rather than being handed a snapshot,
+      // so a push always sends the newest state, not the state at queue time.
+      configureSync(
+        {
+          snapshot: () => {
+            const { tasks, logs, sessions, days } = getStore();
+            return { tasks, logs, sessions, days };
+          },
+          normalize: normalizeState,
+          onSynced: () => {
+            writeLocalCache();
+          },
+          onRemote: (state, nextProjects) => {
+            const { activeModalTaskId, activeProjectId, accountabilityModalTask, pendingDeleteTaskId, dialog } = getStore();
+            const ids = new Set(state.tasks.map((t) => t.id));
+            const keep = (id: string | null) => (id && ids.has(id) ? id : null);
+            setStore({
+              ...state,
+              projects: nextProjects,
+              // Nothing may stay open over a task or project that is gone.
+              activeModalTaskId: keep(activeModalTaskId),
+              pendingDeleteTaskId: keep(pendingDeleteTaskId),
+              accountabilityModalTask:
+                accountabilityModalTask && ids.has(accountabilityModalTask.id) ? accountabilityModalTask : null,
+              activeProjectId: nextProjects.some((p) => p.id === activeProjectId) ? activeProjectId : null,
+              dialog:
+                dialog?.kind === 'share' && !nextProjects.some((p) => p.id === dialog.projectId) ? null : dialog,
+            });
+          },
+        },
+        { base: confirmed, rev: remote?.rev ?? null }
+      );
+
       // The plan is captured the first time the app opens each day.
       getStore().ensureTodayPlan();
 
@@ -551,15 +628,8 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
       // block twice.
       persistTimer(restoredTimer);
 
-      if (needsInitialPush || creditedOnRestore) {
-        // Either local data the account has never seen, or a block credited on
-        // restore — both have to reach the server, not just the cache.
-        persistData(sanitizedTasks, sourceLogs, sessions);
-      } else if (useRemote) {
-        // Refresh the cache from the server without provoking a pointless
-        // write-back of data that just came from there.
-        writeLocalCache(sanitizedTasks, sourceLogs, sessions);
-      }
+      // Offline edits, or a block credited on restore, still have to go up.
+      if (diffState(confirmed, { ...source, sessions })) scheduleSync();
     } catch (err) {
       console.error('Hydration error:', err);
       setStore({ tasks: [], logs: [], sessions: [], isHydrated: true, activeView: 'capture' });
@@ -580,7 +650,7 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   openTaskDetailModal: (taskId) => setStore({ activeModalTaskId: taskId }),
   closeTaskDetailModal: () => setStore({ activeModalTaskId: null }),
 
-  addTask: (rawInput, customStatus, initialSubtasks, initialNotes, explicitCategory) => {
+  addTask: (rawInput, customStatus, initialSubtasks, initialNotes, explicitCategory, projectId) => {
     // Category comes only from an explicit #tag or explicitCategory.
     const { cleanedContent, parsedDate, category } = parseTaskInput(rawInput);
     const newTask: Task = {
@@ -591,6 +661,7 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
       status: customStatus || 'inbox',
       category: explicitCategory !== undefined ? explicitCategory : (category ?? undefined),
       completionState: 'pending',
+      projectId,
       createdAt: new Date().toISOString(),
       notes: initialNotes || '',
       subtasks: initialSubtasks
@@ -943,13 +1014,14 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
   },
 
   clearAllData: async () => {
-    setStore({ tasks: [], logs: [], sessions: [], days: [], timer: INITIAL_TIMER });
-    await set(scopedKey(DAYS_STORAGE_KEY), []).catch(() => {});
-    await persistData([], [], []);
+    // "My data" stops at the edge of a project: the rest belongs to the team.
+    const shared = getStore().tasks.filter((t) => t.projectId);
+    setStore({ tasks: shared, logs: [], sessions: [], days: [], timer: INITIAL_TIMER });
+    await persistData(shared, [], []);
     persistTimer(INITIAL_TIMER);
     // Deleting everything is deliberate and one-way, so it does not wait on the
     // debounce — the account is emptied before this resolves.
-    if (activeUserId) await flushSync();
+    if (activeUserId) await syncNow();
   },
 
   resetForSignOut: () => {
@@ -959,7 +1031,11 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
     resetSync();
     activeUserId = null;
     setStore({
+      userId: null,
       tasks: [],
+      projects: [],
+      activeProjectId: null,
+      dialog: null,
       logs: [],
       sessions: [],
       days: [],
@@ -975,3 +1051,10 @@ export const useMatrixStore = create<MatrixState>((setStore, getStore) => ({
     });
   },
 }));
+
+/** The tasks that are on you: private ones, and shared ones assigned to you. */
+export function useMyTasks(): Task[] {
+  const tasks = useMatrixStore((s) => s.tasks);
+  const userId = useMatrixStore((s) => s.userId);
+  return useMemo(() => tasks.filter((t) => isMine(t, userId)), [tasks, userId]);
+}
